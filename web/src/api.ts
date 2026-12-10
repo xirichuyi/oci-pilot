@@ -15,6 +15,7 @@ export interface AccountSummary {
   home_region?: string | null
   account_type?: 'FREE' | 'PAID' | 'UNKNOWN' | null
   note?: string | null
+  group?: string | null
 }
 
 export interface RegionSubscription {
@@ -355,7 +356,7 @@ export const api = {
     req<AccountSummary>('/accounts', post(payload)),
   batchAddAccounts: (items: { name?: string; ini_config: string; private_key_pem: string; default_ssh_pub_key?: string; proxy?: string }[]) =>
     req<{ added: AccountSummary[]; failed: { index: number; name: string; error: string }[] }>('/accounts/batch', post({ items })),
-  updateAccount: (id: string, patch: { name?: string; default_ssh_pub_key?: string; proxy?: string; compartment_id?: string; note?: string }) =>
+  updateAccount: (id: string, patch: { name?: string; default_ssh_pub_key?: string; proxy?: string; compartment_id?: string; note?: string; group?: string }) =>
     req<{ account: AccountSummary; health?: HealthReport | null }>(`/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   syncAccount: (id: string) => req<AccountSummary>(`/accounts/${id}/sync`, post()),
   deleteAccount: (id: string) => req(`/accounts/${id}`, { method: 'DELETE' }),

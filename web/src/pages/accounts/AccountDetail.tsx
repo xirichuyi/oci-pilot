@@ -108,7 +108,7 @@ export function AccountDetail({ accountId }: { accountId: string }) {
             <Users className="h-6 w-6" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-[20px] font-semibold leading-tight">{acc.tenancy_name || acc.name}</h1>
+            <h1 className="truncate text-[26px] font-semibold leading-tight">{acc.tenancy_name || acc.name}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-3">
               {health ? <StateBadge state={health.status} /> : <Badge>未检测</Badge>}
               <span>{acc.region}</span>

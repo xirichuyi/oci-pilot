@@ -34,6 +34,9 @@ pub struct AccountConfig {
     pub account_type: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// Free-form group label ("家庭", "客户A"…) used to scope the console to a set of accounts.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl AccountConfig {
@@ -74,6 +77,7 @@ impl AccountConfig {
             home_region: self.home_region.clone(),
             account_type: self.account_type.clone(),
             note: self.note.clone(),
+            group: self.group.clone(),
         }
     }
 }
@@ -96,6 +100,7 @@ pub struct AccountSummary {
     pub home_region: Option<String>,
     pub account_type: Option<String>,
     pub note: Option<String>,
+    pub group: Option<String>,
 }
 
 /// Hide proxy credentials: socks5://user:pass@host:1080 -> socks5://user:***@host:1080
@@ -525,5 +530,6 @@ pub fn parse_oci_ini(
         home_region: None,
         account_type: None,
         note: None,
+        group: None,
     })
 }

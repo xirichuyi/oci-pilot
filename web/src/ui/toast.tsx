@@ -37,7 +37,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             role={t.isErr ? 'alert' : 'status'}
-            className="anim-pop pointer-events-auto flex items-start gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-3"
+            className="anim-pop pointer-events-auto flex items-start gap-2.5 rounded-[12px] border border-line bg-raised px-3.5 py-3"
             style={{ boxShadow: 'var(--shadow-pop)' }}
           >
             {t.isErr ? (

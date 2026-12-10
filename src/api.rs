@@ -302,6 +302,8 @@ struct UpdateAccountReq {
     proxy: Option<String>,
     compartment_id: Option<String>,
     note: Option<String>,
+    /// "" removes the account from its group
+    group: Option<String>,
 }
 
 async fn update_account(State(state): State<AppState>, Path(id): Path<String>, Json(req): Json<UpdateAccountReq>) -> ApiResult<Value> {
@@ -317,6 +319,9 @@ async fn update_account(State(state): State<AppState>, Path(id): Path<String>, J
     }
     if let Some(n) = req.note {
         acc.note = Some(n.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(g) = req.group {
+        acc.group = Some(g.trim().to_string()).filter(|s| !s.is_empty());
     }
     let mut health = None;
     if let Some(p) = req.proxy {

@@ -5,6 +5,7 @@ import { errMsg } from '../../lib/hooks'
 import { Field, Tabs } from '../../ui/bits'
 import { Dialog, Drawer } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
+import { Select } from '../../ui/Select'
 
 export type Rule = Record<string, unknown>
 type Dir = 'in' | 'out'
@@ -282,12 +283,12 @@ function AddRuleDialog({ open, defaultDir, onClose, onAdd }: { open: boolean; de
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label="协议">
-            <select className="select" value={proto} onChange={(e) => setProto(e.target.value)}>
+            <Select className="select" value={proto} onChange={(e) => setProto(e.target.value)}>
               <option value="tcp">TCP</option>
               <option value="udp">UDP</option>
               <option value="icmp">ICMP</option>
               <option value="all">全部协议</option>
-            </select>
+            </Select>
           </Field>
           <Field label={dir === 'in' ? '来源 CIDR' : '目标 CIDR'}>
             <input className="input mono" value={cidr} onChange={(e) => setCidr(e.target.value)} />

@@ -11,6 +11,7 @@ import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { AccRegionFields, useAccRegion } from '../../ui/AccRegion'
 import { RuleEditor } from './RuleEditor'
+import { Select } from '../../ui/Select'
 
 type Row = NsgInfo & { account_id: string }
 
@@ -175,14 +176,14 @@ function CreateNsgDialog({ open, onClose, onDone }: { open: boolean; onClose: ()
       <div className="space-y-3">
         <AccRegionFields s={s} />
         <Field label="VCN">
-          <select className="select" value={vcn} onChange={(e) => setVcn(e.target.value)} disabled={!vcns}>
+          <Select className="select" value={vcn} onChange={(e) => setVcn(e.target.value)} disabled={!vcns}>
             {vcns?.length === 0 && <option value="">该区域没有 VCN</option>}
             {(vcns ?? []).map((v) => (
               <option key={v.id} value={v.id}>
                 {v.display_name} · {v.cidr_block}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="名称">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如 web-ports" />

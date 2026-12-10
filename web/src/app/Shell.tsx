@@ -144,7 +144,7 @@ function Sidebar({ route, collapsed, onNavigate }: { route: Route; collapsed: bo
         </span>
         {!collapsed && (
           <span className="min-w-0">
-            <span className="block text-[14px] font-semibold leading-tight">OCI Pilot</span>
+            <span className="font-display block text-[18px] font-bold leading-tight">OCI Pilot</span>
             <span className="block text-[11px] leading-tight text-ink-3">云资源控制台</span>
           </span>
         )}
@@ -227,7 +227,7 @@ function ScopePicker() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex h-8 max-w-[260px] items-center gap-2 rounded-md border border-line-strong bg-surface px-2.5 text-[13px] hover:border-ink-3"
+        className="flex h-8 max-w-[260px] items-center gap-2 rounded-[8px] border border-line-strong bg-raised px-2.5 text-[13px] hover:border-ink-3"
         title="账号范围：列表页只显示此范围内的资源"
       >
         <span className="hidden text-ink-3 sm:inline">范围</span>
@@ -244,7 +244,7 @@ function ScopePicker() {
       </button>
 
       {open && (
-        <div className="anim-pop absolute right-0 z-50 mt-1.5 w-[320px] overflow-hidden rounded-lg border border-line bg-surface" style={{ boxShadow: 'var(--shadow-pop)' }}>
+        <div className="anim-pop absolute right-0 z-50 mt-1.5 w-[320px] overflow-hidden rounded-[12px] border border-line bg-raised" style={{ boxShadow: 'var(--shadow-pop)' }}>
           <div className="border-b border-line p-2">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
@@ -363,7 +363,7 @@ export function Shell({ route, children, onOpenPalette }: { route: Route; childr
         )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-14 flex-none items-center gap-2 border-b border-line bg-topbar px-3 sm:px-4">
+          <header className="flex h-14 flex-none items-center gap-2 relative z-30 border-b border-line bg-topbar px-3 backdrop-blur-md sm:px-4">
             <button type="button" className="btn btn-ghost btn-icon btn-sm lg:hidden" aria-label="打开菜单" onClick={() => setMobileOpen(true)}>
               <MenuIcon />
             </button>
@@ -384,7 +384,7 @@ export function Shell({ route, children, onOpenPalette }: { route: Route; childr
             <button
               type="button"
               onClick={onOpenPalette}
-              className="flex h-8 items-center gap-2 rounded-md border border-line bg-surface-2 px-2.5 text-[13px] text-ink-3 hover:border-line-strong hover:text-ink-2 md:w-[260px]"
+              className="flex h-8 items-center gap-2 rounded-[8px] border border-line-strong bg-raised px-2.5 text-[13px] text-ink-3 hover:border-ink-3 hover:text-ink-2 md:w-[260px]"
             >
               <Search className="h-3.5 w-3.5" />
               <span className="hidden min-w-0 flex-1 truncate whitespace-nowrap text-left md:inline">搜索实例、IP、账号、功能…</span>

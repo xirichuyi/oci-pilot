@@ -3,6 +3,7 @@ import { api } from '../api'
 import { useApp } from '../app/store'
 import { shortAd } from '../lib/format'
 import { Field } from './bits'
+import { Select } from './Select'
 
 /** Account + region (+ availability domain) selection state for create dialogs. */
 export function useAccRegion(open: boolean, opts: { withAd?: boolean; initialAccount?: string; initialRegion?: string } = {}) {
@@ -46,30 +47,30 @@ export function AccRegionFields({ s, withAd }: { s: ReturnType<typeof useAccRegi
   return (
     <div className={`grid gap-3 ${withAd ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
       <Field label="账号">
-        <select className="select" value={s.accountId} onChange={(e) => s.setAcc(e.target.value)}>
+        <Select className="select" value={s.accountId} onChange={(e) => s.setAcc(e.target.value)}>
           {app.accounts.map((a) => (
             <option key={a.id} value={a.id}>
               {a.tenancy_name || a.name}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
       <Field label="区域">
-        <select className="select" value={s.region} onChange={(e) => s.setRegion(e.target.value)}>
+        <Select className="select" value={s.region} onChange={(e) => s.setRegion(e.target.value)}>
           {s.regions.map((r) => (
             <option key={r}>{r}</option>
           ))}
-        </select>
+        </Select>
       </Field>
       {withAd && (
         <Field label="可用域">
-          <select className="select" value={s.ad} onChange={(e) => s.setAd(e.target.value)} disabled={!s.ads}>
+          <Select className="select" value={s.ad} onChange={(e) => s.setAd(e.target.value)} disabled={!s.ads}>
             {(s.ads ?? []).map((a) => (
               <option key={a} value={a}>
                 {shortAd(a)}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
       )}
     </div>

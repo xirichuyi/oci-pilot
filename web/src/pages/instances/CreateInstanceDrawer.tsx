@@ -9,6 +9,7 @@ import { navigate } from '../../lib/router'
 import { Field } from '../../ui/bits'
 import { Drawer } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
+import { Select } from '../../ui/Select'
 
 const SHAPES = [
   { id: 'VM.Standard.A1.Flex', label: 'Ampere A1（ARM）', flex: true, free: true, maxC: 4, memPerC: 6 },
@@ -179,29 +180,29 @@ export function CreateInstanceDrawer({ open, onClose, onCreated }: { open: boole
           <h3 className="mb-2 text-[13px] font-semibold">1. 位置</h3>
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="账号">
-              <select className="select" value={accountId} onChange={(e) => (setAcc(e.target.value), setRegion(''))}>
+              <Select className="select" value={accountId} onChange={(e) => (setAcc(e.target.value), setRegion(''))}>
                 {app.accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.tenancy_name || a.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <Field label="区域">
-              <select className="select" value={reg} onChange={(e) => setRegion(e.target.value)}>
+              <Select className="select" value={reg} onChange={(e) => setRegion(e.target.value)}>
                 {regionOpts.map((r) => (
                   <option key={r}>{r}</option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <Field label="可用域">
-              <select className="select" value={ad} onChange={(e) => setAd(e.target.value)} disabled={!ads.data}>
+              <Select className="select" value={ad} onChange={(e) => setAd(e.target.value)} disabled={!ads.data}>
                 {(ads.data ?? []).map((a) => (
                   <option key={a} value={a}>
                     {shortAd(a)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
           </div>
           {ads.error && <p className="mt-1 text-[12px] text-bad">{ads.error}</p>}
@@ -252,31 +253,31 @@ export function CreateInstanceDrawer({ open, onClose, onCreated }: { open: boole
           <h3 className="mb-2 text-[13px] font-semibold">3. 镜像与磁盘</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="操作系统">
-              <select className="select" value={os} onChange={(e) => setOs(e.target.value)} disabled={!oses.data}>
+              <Select className="select" value={os} onChange={(e) => setOs(e.target.value)} disabled={!oses.data}>
                 {(oses.data ?? []).map((o) => (
                   <option key={o}>{o}</option>
                 ))}
                 {customAvail.length > 0 && <option value={CUSTOM}>我的自定义镜像（{customAvail.length}）</option>}
-              </select>
+              </Select>
             </Field>
             <Field label="镜像版本">
-              <select className="select" value={imageId} onChange={(e) => setImageId(e.target.value)} disabled={!images.data}>
+              <Select className="select" value={imageId} onChange={(e) => setImageId(e.target.value)} disabled={!images.data}>
                 {(images.data ?? []).map((i) => (
                   <option key={i.id} value={i.id}>
                     {i.display_name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <Field label="引导卷 (GB)" hint="全部引导卷合计 200 GB 内免费">
               <input type="number" className="input" min={47} max={32768} value={disk} onChange={(e) => setDisk(Number(e.target.value))} />
             </Field>
             <Field label="磁盘性能（VPU/GB）" hint="10 = 均衡，免费；更高需付费">
-              <select className="select" value={vpus} onChange={(e) => setVpus(Number(e.target.value))}>
+              <Select className="select" value={vpus} onChange={(e) => setVpus(Number(e.target.value))}>
                 <option value={10}>10 · 均衡</option>
                 <option value={20}>20 · 高性能</option>
                 <option value={30}>30 · 超高性能</option>
-              </select>
+              </Select>
             </Field>
           </div>
           {oses.error && <p className="mt-1 text-[12px] text-bad">{oses.error}</p>}
@@ -287,14 +288,14 @@ export function CreateInstanceDrawer({ open, onClose, onCreated }: { open: boole
           <h3 className="mb-2 text-[13px] font-semibold">4. 网络与登录</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="子网">
-              <select className="select" value={subnet} onChange={(e) => setSubnet(e.target.value)} disabled={!subnets.data}>
+              <Select className="select" value={subnet} onChange={(e) => setSubnet(e.target.value)} disabled={!subnets.data}>
                 {(subnets.data ?? []).map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.display_name} · {s.cidr_block}
                     {s.prohibit_public_ip ? '（私有）' : ''}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <Field label="实例名称">
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={autoName} />

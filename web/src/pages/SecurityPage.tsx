@@ -8,6 +8,7 @@ import { downloadFile, errMsg, useAsync } from '../lib/hooks'
 import { Badge, CopyButton, ErrorBanner, Field, PageHeader, Section } from '../ui/bits'
 import { ConfirmDialog, Dialog } from '../ui/overlay'
 import { useToast } from '../ui/toast'
+import { Select } from '../ui/Select'
 
 export function SecurityPage() {
   const toast = useToast()
@@ -218,10 +219,10 @@ export function SecurityPage() {
               <input type="password" className="input" value={importPw} onChange={(e) => setImportPw(e.target.value)} />
             </Field>
             <Field label="导入方式">
-              <select className="select" value={importMode} onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}>
+              <Select className="select" value={importMode} onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}>
                 <option value="merge">合并：只添加新账号</option>
                 <option value="replace">覆盖：替换账号、通知与巡检设置</option>
-              </select>
+              </Select>
             </Field>
           </div>
           <div className="mt-3 flex justify-end">

@@ -5,6 +5,7 @@ import { errMsg } from '../../lib/hooks'
 import { Field } from '../../ui/bits'
 import { Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
+import { Select } from '../../ui/Select'
 
 export type SnapshotTarget = { account_id: string; region: string; volume_kind: 'boot' | 'block'; volume_id: string; volume_name: string }
 
@@ -81,23 +82,23 @@ export function SnapshotPolicyDialog({
         <p className="text-[13px] text-ink-2">卷：{name}</p>
         <div className="grid grid-cols-2 gap-3">
           <Field label="频率">
-            <select className="select" value={every} onChange={(e) => setEvery(Number(e.target.value))}>
+            <Select className="select" value={every} onChange={(e) => setEvery(Number(e.target.value))}>
               {FREQ.map(([h, l]) => (
                 <option key={h} value={h}>
                   {l}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
           <Field label="执行时间（北京时间）">
-            <select className="select" value={hour ?? ''} disabled={every < 24} onChange={(e) => setHour(e.target.value === '' ? null : Number(e.target.value))}>
+            <Select className="select" value={hour ?? ''} disabled={every < 24} onChange={(e) => setHour(e.target.value === '' ? null : Number(e.target.value))}>
               <option value="">任意</option>
               {Array.from({ length: 24 }, (_, h) => (
                 <option key={h} value={h}>
                   {String(h).padStart(2, '0')}:00
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
           <Field label="保留最近几份" hint="超出的自动删除（只删本策略创建的）">
             <input type="number" className="input" min={1} max={50} value={keep} onChange={(e) => setKeep(Number(e.target.value))} />

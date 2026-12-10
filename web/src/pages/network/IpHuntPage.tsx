@@ -12,6 +12,7 @@ import { ConfirmDialog, Dialog, Drawer } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { instPath } from '../instances/actions'
 import { useAccountInstances } from './ReservedIpsPage'
+import { Select } from '../../ui/Select'
 
 const STATUS: Record<TaskView['status'], { label: string; tone: 'info' | 'good' | 'bad' | 'neutral' }> = {
   RUNNING: { label: '运行中', tone: 'info' },
@@ -323,30 +324,30 @@ function NewHuntDialog({ open, onClose, onDone }: { open: boolean; onClose: () =
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="账号">
-          <select className="select" value={accountId} onChange={(e) => (setAcc(e.target.value), setInst(''))}>
+          <Select className="select" value={accountId} onChange={(e) => (setAcc(e.target.value), setInst(''))}>
             {app.accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.tenancy_name || a.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="区域">
-          <select className="select" value={reg} onChange={(e) => (setRegion(e.target.value), setInst(''))}>
+          <Select className="select" value={reg} onChange={(e) => (setRegion(e.target.value), setInst(''))}>
             {regionOpts.map((r) => (
               <option key={r}>{r}</option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="实例" className="sm:col-span-2">
-          <select className="select" value={inst} onChange={(e) => setInst(e.target.value)} disabled={!instances}>
+          <Select className="select" value={inst} onChange={(e) => setInst(e.target.value)} disabled={!instances}>
             <option value="">{instances ? '选择实例…' : '加载中…'}</option>
             {(instances ?? []).map((i) => (
               <option key={i.id} value={i.id}>
                 {i.display_name} {i.public_ip ? `· ${i.public_ip}` : ''}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="目标网段" hint="每行或逗号分隔，例如 129.146.0.0/16" className="sm:col-span-2">
           <textarea rows={3} className="textarea mono" value={cidrs} onChange={(e) => setCidrs(e.target.value)} />

@@ -8,6 +8,7 @@ import { Badge, EmptyState, ErrorBanner, Field, PageHeader, Section } from '../.
 import { ConfirmDialog, Drawer } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { InstancePicker, refOf, useFleetInstances } from '../../ui/InstancePicker'
+import { Select } from '../../ui/Select'
 
 type TType = WfTrigger['type']
 type AType = WfAction['type']
@@ -246,7 +247,7 @@ function Editor({ wf, onClose, onSaved }: { wf: Workflow | null; onClose: () => 
           <fieldset className="space-y-3 rounded-lg border border-line p-4">
             <legend className="px-1 text-[13px] font-semibold">当</legend>
             <Field label="触发条件">
-              <select
+              <Select
                 className="select"
                 value={cur.trigger.type}
                 onChange={(e) => {
@@ -259,7 +260,7 @@ function Editor({ wf, onClose, onSaved }: { wf: Workflow | null; onClose: () => 
                     {l}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             {cur.trigger.type === 'schedule' && (
               <div className="grid grid-cols-2 gap-3">
@@ -318,13 +319,13 @@ function Editor({ wf, onClose, onSaved }: { wf: Workflow | null; onClose: () => 
               <div key={i} className="space-y-2 rounded-md bg-surface-2 p-3">
                 <div className="flex items-center gap-2">
                   <span className="w-5 text-center text-[12px] font-semibold text-ink-3">{i + 1}</span>
-                  <select className="select flex-1" value={a.type} onChange={(e) => setAction(i, newAction(e.target.value as AType))}>
+                  <Select className="select flex-1" value={a.type} onChange={(e) => setAction(i, newAction(e.target.value as AType))}>
                     {Object.entries(ACTIONS).map(([k, l]) => (
                       <option key={k} value={k}>
                         {l}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   <button className="btn btn-sm btn-ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移">
                     <ArrowUp />
                   </button>
@@ -344,13 +345,13 @@ function Editor({ wf, onClose, onSaved }: { wf: Workflow | null; onClose: () => 
                 {(a.type === 'power' || a.type === 'change_ip') && (
                   <div className="grid gap-2 pl-7 sm:grid-cols-[140px_1fr]">
                     {a.type === 'power' ? (
-                      <select className="select" value={a.action} onChange={(e) => setAction(i, { ...a, action: e.target.value })}>
+                      <Select className="select" value={a.action} onChange={(e) => setAction(i, { ...a, action: e.target.value })}>
                         {Object.entries(POWER).map(([k, l]) => (
                           <option key={k} value={k}>
                             {l}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     ) : (
                       <span className="self-center text-[13px] text-ink-2">目标实例</span>
                     )}

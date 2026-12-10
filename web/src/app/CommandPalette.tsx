@@ -107,7 +107,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   let lastGroup = ''
   return createPortal(
     <div className="anim-fade fixed inset-0 z-[90] flex items-start justify-center p-4 pt-[14vh]" style={{ background: 'var(--overlay)' }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="anim-pop w-full max-w-[600px] overflow-hidden rounded-xl border border-line bg-surface" style={{ boxShadow: 'var(--shadow-pop)' }} role="dialog" aria-label="命令面板">
+      <div className="anim-pop w-full max-w-[600px] overflow-hidden rounded-[14px] border border-line bg-raised" style={{ boxShadow: 'var(--shadow-pop)' }} role="dialog" aria-label="命令面板">
         <div className="flex items-center gap-2.5 border-b border-line px-4">
           <Search className="h-4 w-4 text-ink-3" />
           <input

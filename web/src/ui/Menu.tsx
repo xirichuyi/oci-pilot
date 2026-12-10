@@ -39,10 +39,14 @@ export function Menu({
   useLayoutEffect(() => {
     if (!open || !btn.current) return
     const r = btn.current.getBoundingClientRect()
-    const est = items.length * 32 + 12
-    const up = r.bottom + est > window.innerHeight - 8 && r.top > est
+    const est = items.reduce<number>((h, it) => h + (it === 'sep' ? 9 : typeof it === 'object' && 'section' in it ? 26 : 32), 10)
+    const below = window.innerHeight - r.bottom - 12
+    const above = r.top - 12
+    // Open downward when it fits (or when there is more room below); otherwise upward. Long menus scroll.
+    const up = est > below && above > below
     const left = align === 'end' ? Math.max(8, r.right - width) : Math.min(r.left, window.innerWidth - width - 8)
-    setPos(up ? { left, bottom: window.innerHeight - r.top + 4 } : { left, top: r.bottom + 4 })
+    const maxHeight = Math.max(160, up ? above : below)
+    setPos(up ? { left, bottom: window.innerHeight - r.top + 4, maxHeight } : { left, top: r.bottom + 4, maxHeight })
   }, [open, align, width, items.length])
 
   useEffect(() => {
@@ -50,7 +54,10 @@ export function Menu({
     const onDown = (e: MouseEvent) => {
       if (!panel.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) close()
     }
+    // Ignore scrolls right after opening (the browser may scroll the trigger into view).
+    const openedAt = performance.now()
     const onScroll = (e: Event) => {
+      if (performance.now() - openedAt < 300) return
       if (!panel.current?.contains(e.target as Node)) close()
     }
     document.addEventListener('mousedown', onDown)
@@ -99,7 +106,7 @@ export function Menu({
             role="menu"
             onKeyDown={onKey}
             onClick={(e) => e.stopPropagation()}
-            className="anim-pop fixed z-[70] rounded-lg border border-line bg-surface p-1"
+            className="anim-pop fixed z-[70] overflow-y-auto overscroll-contain rounded-[12px] border border-line bg-raised p-1"
             style={{ ...pos, width, boxShadow: 'var(--shadow-pop)' }}
           >
             {items.map((it, i) => {
@@ -122,7 +129,7 @@ export function Menu({
                     close()
                     it.onSelect()
                   }}
-                  className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                  className={`flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[13px] outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                     it.danger ? 'text-bad hover:bg-bad-soft focus:bg-bad-soft' : 'text-ink hover:bg-surface-3 focus:bg-surface-3'
                   }`}
                 >

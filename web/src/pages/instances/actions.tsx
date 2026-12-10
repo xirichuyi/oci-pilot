@@ -8,6 +8,7 @@ import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { Field } from '../../ui/bits'
 import { useToast } from '../../ui/toast'
 import { useExtraActions } from './actions2'
+import { Select } from '../../ui/Select'
 
 export const instPath = (i: { account_id: string; id: string }) =>
   `/compute/instances/${encodeURIComponent(i.account_id)}/${encodeURIComponent(i.id)}`
@@ -358,13 +359,13 @@ export function useInstanceActions(onChanged: (silent?: boolean) => void) {
             {loadingImgs ? (
               <div className="h-8 animate-pulse rounded-md bg-surface-3" />
             ) : (
-              <select value={imageId} onChange={(e) => setImageId(e.target.value)} className="select">
+              <Select value={imageId} onChange={(e) => setImageId(e.target.value)} className="select">
                 {images.map((im) => (
                   <option key={im.id} value={im.id}>
                     {im.display_name}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
           </Field>
           <Field label="新引导卷大小 (GB)" hint="账号内全部引导卷合计 200 GB 以内免费">

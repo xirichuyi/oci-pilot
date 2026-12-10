@@ -2,6 +2,7 @@ import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Columns3, MoreHorizontal, Rows3, Rows4 } from 'lucide-react'
 import { usePersistent } from '../lib/hooks'
 import { Menu, MenuItem } from './Menu'
+import { Select } from './Select'
 
 export interface Column<T> {
   id: string
@@ -257,7 +258,7 @@ export function DataTable<T>({
           {sorted.length === 0 ? '0 项' : `第 ${current * pageSize + 1}–${current * pageSize + pageRows.length} 项，共 ${sorted.length} 项`}
         </span>
         <div className="flex items-center gap-2">
-          <select
+          <Select
             className="select input-sm"
             style={{ width: 'auto' }}
             value={pageSize}
@@ -269,7 +270,7 @@ export function DataTable<T>({
                 每页 {n}
               </option>
             ))}
-          </select>
+          </Select>
           <span>
             {current + 1} / {pages}
           </span>

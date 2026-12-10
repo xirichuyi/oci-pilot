@@ -18,7 +18,7 @@ function Tile({ icon: Icon, label, value, sub, tone, onClick }: { icon: LucideIc
         </span>
         <ArrowRight className="h-3.5 w-3.5 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100" />
       </div>
-      <div className={`mt-2 text-[24px] font-semibold leading-none tracking-tight ${color}`}>{value}</div>
+      <div className={`font-display mt-2.5 text-[30px] font-semibold leading-none ${color}`}>{value}</div>
       {sub && <div className="mt-1.5 text-[12px] text-ink-3">{sub}</div>}
     </button>
   )

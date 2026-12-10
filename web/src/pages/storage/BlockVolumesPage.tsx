@@ -13,6 +13,7 @@ import { AccRegionFields, useAccRegion } from '../../ui/AccRegion'
 import { useAccountInstances } from '../network/ReservedIpsPage'
 import { instPath } from '../instances/actions'
 import { SnapshotPolicyDialog, SnapshotTarget } from './SnapshotPolicyDialog'
+import { Select } from '../../ui/Select'
 
 type Row = BlockVolumeInfo & { account_id: string }
 const PERF: Record<number, string> = { 0: '低成本', 10: '均衡', 20: '高性能', 30: '超高性能' }
@@ -204,13 +205,13 @@ export function BlockVolumesPage({ route }: { route: Route }) {
             <input type="number" className="input" min={edit?.size_in_gbs} value={size} onChange={(e) => setSize(Number(e.target.value))} />
           </Field>
           <Field label="性能">
-            <select className="select" value={vpus} onChange={(e) => setVpus(Number(e.target.value))}>
+            <Select className="select" value={vpus} onChange={(e) => setVpus(Number(e.target.value))}>
               {[0, 10, 20, 30].map((v) => (
                 <option key={v} value={v}>
                   {PERF[v]}（{v} VPU/GB）
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
       </Dialog>
@@ -237,14 +238,14 @@ export function BlockVolumesPage({ route }: { route: Route }) {
         }
       >
         <Field label={`实例（${attachFor ? shortAd(attachFor.availability_domain) : ''}）`}>
-          <select className="select" value={attachInst} onChange={(e) => setAttachInst(e.target.value)} disabled={!peers}>
+          <Select className="select" value={attachInst} onChange={(e) => setAttachInst(e.target.value)} disabled={!peers}>
             <option value="">{peers ? (attachable.length ? '选择实例…' : '同可用域没有实例') : '加载中…'}</option>
             {attachable.map((i) => (
               <option key={i.id} value={i.id}>
                 {i.display_name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <p className="mt-2 text-[12px] text-ink-3">以半虚拟化（paravirtualized）方式挂载，无需在实例内执行 iSCSI 命令。</p>
       </Dialog>
@@ -337,13 +338,13 @@ function CreateVolumeDialog({ open, onClose, onDone }: { open: boolean; onClose:
             <input type="number" className="input" min={50} value={size} onChange={(e) => setSize(Number(e.target.value))} />
           </Field>
           <Field label="性能">
-            <select className="select" value={vpus} onChange={(e) => setVpus(Number(e.target.value))}>
+            <Select className="select" value={vpus} onChange={(e) => setVpus(Number(e.target.value))}>
               {[0, 10, 20, 30].map((v) => (
                 <option key={v} value={v}>
                   {PERF[v]}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
         <p className="text-[12px] text-ink-3">Always Free：引导卷 + 块存储卷合计 200 GB 内免费，超出按量计费。</p>

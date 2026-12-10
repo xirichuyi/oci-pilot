@@ -8,6 +8,7 @@ import { Badge, ErrorBanner, Field, PageHeader, Section } from '../../ui/bits'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { InstancePicker, useFleetInstances } from '../../ui/InstancePicker'
+import { Select } from '../../ui/Select'
 
 const KINDS: Record<DnsKind, { label: string; key: string; secret: string; hint: string }> = {
   cloudflare: { label: 'Cloudflare', key: '（不需要）', secret: 'API Token', hint: '在 Cloudflare 控制台创建 API Token，权限选「区域 · DNS · 编辑」。' },
@@ -198,13 +199,13 @@ export function DdnsPage() {
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <Field label="类型">
-                <select className="select" value={p.kind} disabled={Boolean(p.id)} onChange={(e) => setP({ ...p, kind: e.target.value as DnsKind })}>
+                <Select className="select" value={p.kind} disabled={Boolean(p.id)} onChange={(e) => setP({ ...p, kind: e.target.value as DnsKind })}>
                   {Object.entries(KINDS).map(([k, v]) => (
                     <option key={k} value={k}>
                       {v.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </Field>
               <Field label="名称">
                 <input className="input" value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} placeholder="例如 我的 CF" />
@@ -258,21 +259,21 @@ export function DdnsPage() {
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="DNS 服务商">
-                <select className="select" value={r.provider_id} onChange={(e) => setR({ ...r, provider_id: e.target.value })}>
+                <Select className="select" value={r.provider_id} onChange={(e) => setR({ ...r, provider_id: e.target.value })}>
                   {(provs.data ?? []).map((x) => (
                     <option key={x.id} value={x.id}>
                       {x.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </Field>
               <Field label="记录类型">
-                <select className="select" value={r.record_type} onChange={(e) => setR({ ...r, record_type: e.target.value as 'A' | 'AAAA' })}>
+                <Select className="select" value={r.record_type} onChange={(e) => setR({ ...r, record_type: e.target.value as 'A' | 'AAAA' })}>
                   <option value="A">A（IPv4）</option>
                   <option value="AAAA" disabled={kindOf(r.provider_id) === 'namecheap'}>
                     AAAA（IPv6）
                   </option>
-                </select>
+                </Select>
               </Field>
               <Field label="完整域名">
                 <input

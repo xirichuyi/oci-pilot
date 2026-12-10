@@ -11,6 +11,7 @@ import { Badge, EmptyState, ErrorBanner, Field, KV, Section, Tabs } from '../../
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { ACCESS } from './BucketsPage'
+import { Select } from '../../ui/Select'
 
 type Tab = 'files' | 'pars' | 'lifecycle' | 'settings'
 type Upload = { name: string; size: number; loaded: number; error?: string; done?: boolean }
@@ -29,7 +30,7 @@ export function BucketDetail({ accountId, region, bucket }: { accountId: string;
           <ArrowLeft />
         </a>
         <div className="min-w-0">
-          <h1 className="truncate text-[20px] font-semibold">{bucket}</h1>
+          <h1 className="truncate text-[26px] font-semibold">{bucket}</h1>
           <p className="text-[12px] text-ink-3">
             {app.accountName(accountId)} · {region} · {info.data ? ACCESS[info.data.public_access_type] ?? info.data.public_access_type : '…'}
           </p>
@@ -496,13 +497,13 @@ function ParDialog({
       ) : (
         <div className="space-y-3">
           <Field label="权限">
-            <select className="select" value={type} onChange={(e) => setType(e.target.value)}>
+            <Select className="select" value={type} onChange={(e) => setType(e.target.value)}>
               {Object.entries(PAR_TYPES).map(([k, l]) => (
                 <option key={k} value={k}>
                   {l}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
           {!anyType && (
             <Field label="对象名">
@@ -671,11 +672,11 @@ function Lifecycle({ accountId, region, bucket }: { accountId: string; region: s
                 />
               </Field>
               <Field label="动作">
-                <select className="select" value={r.action} onChange={(e) => set(i, { action: e.target.value as LifecycleRule['action'] })}>
+                <Select className="select" value={r.action} onChange={(e) => set(i, { action: e.target.value as LifecycleRule['action'] })}>
                   <option value="DELETE">删除</option>
                   <option value="ARCHIVE">转入归档</option>
                   <option value="INFREQUENT_ACCESS">转入低频</option>
-                </select>
+                </Select>
               </Field>
               <Field label="超过（天）">
                 <input type="number" className="input" min={1} value={r.timeAmount} onChange={(e) => set(i, { timeAmount: Number(e.target.value), timeUnit: 'DAYS' })} />

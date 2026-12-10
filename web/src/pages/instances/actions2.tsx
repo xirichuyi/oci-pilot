@@ -10,6 +10,7 @@ import { Field } from '../../ui/bits'
 import { Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { useAccountInstances } from '../network/ReservedIpsPage'
+import { Select } from '../../ui/Select'
 
 /** Rescue mode, custom image, block volume attach. */
 export function useExtraActions(onChanged: (silent?: boolean) => void) {
@@ -104,14 +105,14 @@ export function useExtraActions(onChanged: (silent?: boolean) => void) {
               用于系统起不来、SSH 被锁、防火墙误封等情况。面板会依次：关闭「{rescue.display_name}」→ 分离它的引导卷 → 作为数据盘挂到救援机上。你在救援机里挂载磁盘修复文件后，到「后台任务」点「结束救援」即可装回并开机。
             </p>
             <Field label={`救援机（必须与故障实例同在 ${shortAd(rescue.availability_domain)} 且正在运行）`}>
-              <select className="select" value={helper} onChange={(e) => setHelper(e.target.value)} disabled={!peers}>
+              <Select className="select" value={helper} onChange={(e) => setHelper(e.target.value)} disabled={!peers}>
                 <option value="">{peers ? (helpers.length ? '选择救援机…' : '没有符合条件的实例') : '加载中…'}</option>
                 {helpers.map((i) => (
                   <option key={i.id} value={i.id}>
                     {i.display_name} {i.public_ip ? `· ${i.public_ip}` : ''}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <p className="rounded-md bg-warn-soft px-3 py-2 text-[12px] text-warn">救援期间故障实例保持关机。数据不会被修改，但请在救援机里操作完后先 umount 再结束救援。</p>
           </div>
@@ -163,14 +164,14 @@ export function useExtraActions(onChanged: (silent?: boolean) => void) {
         }
       >
         <Field label="可用的块存储卷（同可用域、未挂载）">
-          <select className="select" value={volId} onChange={(e) => setVolId(e.target.value)} disabled={!vols}>
+          <Select className="select" value={volId} onChange={(e) => setVolId(e.target.value)} disabled={!vols}>
             <option value="">{vols ? (vols.length ? '选择卷…' : '没有可挂载的卷') : '加载中…'}</option>
             {(vols ?? []).map((v) => (
               <option key={v.id} value={v.id}>
                 {v.display_name} · {v.size_in_gbs} GB
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <button type="button" className="link mt-2 text-[12px]" onClick={() => (setAttach(null), navigate('/storage/block-volumes?create=1'))}>
           新建块存储卷

@@ -5,6 +5,7 @@ import { useApp } from '../app/store'
 import { errMsg } from '../lib/hooks'
 import { Badge, Field, PageHeader, Section } from '../ui/bits'
 import { useToast } from '../ui/toast'
+import { Select } from '../ui/Select'
 
 const EMPTY: NotifyConfig = {
   telegram_bot_token: '',
@@ -163,11 +164,11 @@ export function NotificationsPage() {
               {c.id === 'smtp' && (
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="加密方式">
-                    <select className="select" value={cfg.smtp_security || 'tls'} onChange={(e) => setCfg({ ...cfg, smtp_security: e.target.value })}>
+                    <Select className="select" value={cfg.smtp_security || 'tls'} onChange={(e) => setCfg({ ...cfg, smtp_security: e.target.value })}>
                       <option value="tls">SSL/TLS（465）</option>
                       <option value="starttls">STARTTLS（587）</option>
                       <option value="none">不加密（25）</option>
-                    </select>
+                    </Select>
                   </Field>
                   <Field label="端口" hint="留空用默认端口">
                     <input
@@ -245,14 +246,14 @@ export function SystemPage() {
       <div className="max-w-2xl space-y-4">
         <Section title="定时巡检">
           <Field label="巡检频率" hint="后台定时探测全部账号；发现账号失效或实例异常时通过「通知」推送">
-            <select className="select" value={interval} onChange={(e) => setIntervalMin(Number(e.target.value))}>
+            <Select className="select" value={interval} onChange={(e) => setIntervalMin(Number(e.target.value))}>
               <option value={0}>关闭</option>
               <option value={5}>每 5 分钟</option>
               <option value={15}>每 15 分钟</option>
               <option value={30}>每 30 分钟</option>
               <option value={60}>每 60 分钟</option>
               <option value={180}>每 3 小时</option>
-            </select>
+            </Select>
           </Field>
           <div className="mt-4 space-y-2.5">
             <label className="flex items-start gap-2.5">

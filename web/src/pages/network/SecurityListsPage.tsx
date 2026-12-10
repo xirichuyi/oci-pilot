@@ -9,6 +9,7 @@ import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { RuleEditor } from './RuleEditor'
 import { useToast } from '../../ui/toast'
+import { Select } from '../../ui/Select'
 
 type Row = SecurityListInfo & { account_id: string }
 const keyOf = (r: Row) => `${r.account_id}/${r.id}`
@@ -266,22 +267,22 @@ function InitNetworkDialog({ open, onClose, onDone }: { open: boolean; onClose: 
       }
     >
       <Field label="账号">
-        <select className="select" value={value} onChange={(e) => setAcc(e.target.value)}>
+        <Select className="select" value={value} onChange={(e) => setAcc(e.target.value)}>
           {app.accounts.map((a) => (
             <option key={a.id} value={a.id}>
               {a.tenancy_name || a.name} · {a.region}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
       <Field label="区域" className="mt-3">
-        <select className="select" value={reg} onChange={(e) => setRegion(e.target.value)}>
+        <Select className="select" value={reg} onChange={(e) => setRegion(e.target.value)}>
           {regionOpts.map((r) => (
             <option key={r} value={r}>
               {r}
             </option>
           ))}
-        </select>
+        </Select>
       </Field>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-[12px] text-ink-2">
         <li>VCN（10.0.0.0/16）</li>

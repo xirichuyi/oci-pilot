@@ -10,6 +10,7 @@ import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { instPath } from '../instances/actions'
+import { Select } from '../../ui/Select'
 
 type Row = PublicIpInfo & { account_id: string }
 
@@ -275,33 +276,33 @@ function CreateIpDialog({ open, onClose, onDone }: { open: boolean; onClose: () 
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="账号">
-          <select className="select" value={accountId} onChange={(e) => setAcc(e.target.value)}>
+          <Select className="select" value={accountId} onChange={(e) => setAcc(e.target.value)}>
             {app.accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.tenancy_name || a.name}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="区域">
-          <select className="select" value={reg} onChange={(e) => setRegion(e.target.value)}>
+          <Select className="select" value={reg} onChange={(e) => setRegion(e.target.value)}>
             {regionOpts.map((r) => (
               <option key={r}>{r}</option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="名称" className="sm:col-span-2">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="可选，例如 web-main" />
         </Field>
         <Field label="立即绑定到实例" hint="可选，会释放该实例当前的临时 IP" className="sm:col-span-2">
-          <select className="select" value={inst} onChange={(e) => setInst(e.target.value)} disabled={!instances}>
+          <Select className="select" value={inst} onChange={(e) => setInst(e.target.value)} disabled={!instances}>
             <option value="">不绑定</option>
             {(instances ?? []).map((i) => (
               <option key={i.id} value={i.id}>
                 {i.display_name} {i.public_ip ? `· ${i.public_ip}` : ''}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
       </div>
     </Dialog>
@@ -350,7 +351,7 @@ function BindDialog({ target, onClose, onDone }: { target: Row | null; onClose: 
         {instances === null ? (
           <div className="h-8 animate-pulse rounded-md bg-surface-3" />
         ) : (
-          <select className="select" value={inst} onChange={(e) => setInst(e.target.value)}>
+          <Select className="select" value={inst} onChange={(e) => setInst(e.target.value)}>
             <option value="">选择实例…</option>
             {instances
               .filter((i) => i.id !== target?.assigned_instance_id)
@@ -359,7 +360,7 @@ function BindDialog({ target, onClose, onDone }: { target: Row | null; onClose: 
                   {i.display_name} {i.public_ip ? `· ${i.public_ip}` : ''}
                 </option>
               ))}
-          </select>
+          </Select>
         )}
       </Field>
     </Dialog>

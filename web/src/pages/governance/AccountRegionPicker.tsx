@@ -1,4 +1,5 @@
 import { useApp } from '../../app/store'
+import { Select } from '../../ui/Select'
 
 /** Account + region selectors used by tenancy-level pages; follows the global scope by default. */
 export function useAccountRegion(accParam: string | null, regionParam: string | null) {
@@ -24,18 +25,18 @@ export function AccountRegionPicker({
   const app = useApp()
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <select className="select input-sm w-auto" value={accountId} onChange={(e) => onChange({ acc: e.target.value, region: null })} aria-label="账号">
+      <Select className="select input-sm w-auto" value={accountId} onChange={(e) => onChange({ acc: e.target.value, region: null })} aria-label="账号">
         {app.accounts.map((a) => (
           <option key={a.id} value={a.id}>
             {a.tenancy_name || a.name}
           </option>
         ))}
-      </select>
-      <select className="select input-sm w-auto" value={region} onChange={(e) => onChange({ region: e.target.value })} aria-label="区域">
+      </Select>
+      <Select className="select input-sm w-auto" value={region} onChange={(e) => onChange({ region: e.target.value })} aria-label="区域">
         {regions.map((r) => (
           <option key={r}>{r}</option>
         ))}
-      </select>
+      </Select>
     </div>
   )
 }

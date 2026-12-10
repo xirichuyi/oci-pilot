@@ -6,64 +6,70 @@
    exposes them to Tailwind as bg-surface, text-ink-3, border-line, etc.
    ========================================================================== */
 
+/* Palette follows the Serf dashboard: warm paper surfaces, ink-brown text,
+   a deep-blue accent and a gold second series. */
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f3f4f6;
-  --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --surface-3: #eef0f3;
-  --series-1: #257de0;
-  --series-2: #f47230;
-  --sidebar: #fbfbfc;
-  --topbar: #ffffff;
-  --line: #e2e5ea;
-  --line-strong: #cdd2da;
-  --ink: #151821;
-  --ink-2: #474e5c;
-  --ink-3: #7b8291;
-  --accent: #2459d6;
-  --accent-hover: #1d4ab5;
+  --bg: #f3f1eb;
+  --surface: #fcfbf8;
+  --surface-2: #f6f4ee;
+  --surface-3: #ece9e0;
+  --raised: #ffffff;
+  --series-1: #2b4e9b;
+  --series-2: #c0921d;
+  --sidebar: #f8f6f0;
+  --topbar: rgb(252 251 248 / 0.88);
+  --line: #dedace;
+  --line-strong: #c3beaf;
+  --ink: #1f1c17;
+  --ink-2: #575246;
+  --ink-3: #6e685b;
+  --accent: #2b4e9b;
+  --accent-hover: #233f80;
   --accent-ink: #ffffff;
-  --accent-soft: rgb(36 89 214 / 0.09);
-  --good: #18794e;
-  --good-soft: rgb(24 121 78 / 0.1);
-  --warn: #a5590a;
-  --warn-soft: rgb(196 112 15 / 0.12);
-  --bad: #c42b2b;
-  --bad-soft: rgb(196 43 43 / 0.09);
-  --overlay: rgb(15 18 25 / 0.38);
-  --shadow-pop: 0 12px 32px rgb(15 18 25 / 0.14), 0 2px 6px rgb(15 18 25 / 0.07);
-  --shadow-card: 0 1px 2px rgb(15 18 25 / 0.04);
+  --accent-soft: rgb(43 78 155 / 0.1);
+  --gold: #b0851a;
+  --good: #2e6b3f;
+  --good-soft: rgb(46 107 63 / 0.12);
+  --warn: #8a6a0f;
+  --warn-soft: rgb(138 106 15 / 0.12);
+  --bad: #a8392b;
+  --bad-soft: rgb(168 57 43 / 0.1);
+  --overlay: rgb(31 28 23 / 0.36);
+  --shadow-pop: 0 12px 32px rgb(31 28 23 / 0.14), 0 2px 6px rgb(31 28 23 / 0.08);
+  --shadow-card: 0 1px 2px rgb(31 28 23 / 0.04);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0e1014;
-  --surface: #15181e;
-  --surface-2: #1a1e25;
-  --surface-3: #21262f;
-  --series-1: #338ced;
-  --series-2: #e76624;
-  --sidebar: #121419;
-  --topbar: #15181e;
-  --line: #252a33;
-  --line-strong: #343a46;
-  --ink: #e7e9ee;
-  --ink-2: #b0b6c1;
-  --ink-3: #7f8694;
-  --accent: #5a8bff;
-  --accent-hover: #7aa1ff;
-  --accent-ink: #0b1020;
-  --accent-soft: rgb(90 139 255 / 0.14);
-  --good: #3cb97a;
-  --good-soft: rgb(60 185 122 / 0.14);
-  --warn: #e3a440;
-  --warn-soft: rgb(227 164 64 / 0.14);
-  --bad: #f26b63;
-  --bad-soft: rgb(242 107 99 / 0.14);
+  --bg: #141310;
+  --surface: #1b1915;
+  --surface-2: #29251f;
+  --surface-3: #100f0d;
+  --raised: #24211c;
+  --series-1: #6e95e8;
+  --series-2: #c28d2b;
+  --sidebar: #171512;
+  --topbar: rgb(27 25 21 / 0.88);
+  --line: #2e2a23;
+  --line-strong: #464036;
+  --ink: #f1eee7;
+  --ink-2: #b9b2a4;
+  --ink-3: #8a8376;
+  --accent: #6e95e8;
+  --accent-hover: #8aaaf0;
+  --accent-ink: #10131c;
+  --accent-soft: rgb(110 149 232 / 0.15);
+  --gold: #d9a73e;
+  --good: #5cb874;
+  --good-soft: rgb(92 184 116 / 0.15);
+  --warn: #d9a73e;
+  --warn-soft: rgb(217 167 62 / 0.15);
+  --bad: #e06c5e;
+  --bad-soft: rgb(224 108 94 / 0.15);
   --overlay: rgb(0 0 0 / 0.55);
-  --shadow-pop: 0 14px 36px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  --shadow-pop: 0 14px 36px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.25);
   --shadow-card: none;
 }
 
@@ -81,6 +87,8 @@
   --color-ink-3: var(--ink-3);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-raised: var(--raised);
+  --color-gold: var(--gold);
   --color-good: var(--good);
   --color-good-soft: var(--good-soft);
   --color-warn: var(--warn);
@@ -88,6 +96,7 @@
   --color-bad: var(--bad);
   --color-bad-soft: var(--bad-soft);
   --font-sans: "Public Sans", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Vollkorn", Georgia, "Songti SC", "Noto Serif SC", serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
@@ -112,13 +121,24 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+h1,
+h2,
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
 ::selection {
   background: var(--accent-soft);
 }
 
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+/* In the base layer so component/utility classes (outline-none, .input) can override it. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
 }
 
 input[type="checkbox"],
@@ -166,9 +186,9 @@ input[type="range"] {
     gap: 6px;
     height: 32px;
     padding: 0 12px;
-    border-radius: 6px;
+    border-radius: 8px;
     border: 1px solid var(--line-strong);
-    background: var(--surface);
+    background: var(--raised);
     color: var(--ink);
     font-size: 13px;
     font-weight: 500;
@@ -249,9 +269,9 @@ input[type="range"] {
     width: 100%;
     height: 32px;
     padding: 0 10px;
-    border-radius: 6px;
+    border-radius: 8px;
     border: 1px solid var(--line-strong);
-    background: var(--surface);
+    background: var(--raised);
     color: var(--ink);
     font-size: 13px;
     outline: none;
@@ -266,7 +286,7 @@ input[type="range"] {
   .select {
     padding-right: 28px;
     appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237b8291' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236e685b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 9px center;
   }
@@ -302,7 +322,7 @@ input[type="range"] {
   .card {
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 14px;
     box-shadow: var(--shadow-card);
   }
 
@@ -351,18 +371,20 @@ input[type="range"] {
     position: sticky;
     top: 0;
     z-index: 1;
-    height: 36px;
-    padding: 0 12px;
+    height: 38px;
+    padding: 0 14px;
     text-align: left;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
-    color: var(--ink-2);
-    background: var(--surface-2);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    background: var(--surface-3);
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
   }
   .tbl td {
-    padding: 9px 12px;
+    padding: 11px 14px;
     border-bottom: 1px solid var(--line);
     vertical-align: middle;
     white-space: nowrap;
@@ -420,15 +442,17 @@ input[type="range"] {
 
   .seg {
     display: inline-flex;
-    padding: 2px;
+    padding: 3px;
     gap: 2px;
-    border-radius: 7px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
     background: var(--surface-3);
   }
   .seg > button {
     height: 26px;
-    padding: 0 10px;
-    border-radius: 5px;
+    padding: 0 11px;
+    border-radius: 7px;
+    border: 1px solid transparent;
     font-size: 12px;
     font-weight: 500;
     color: var(--ink-2);
@@ -440,9 +464,10 @@ input[type="range"] {
     color: var(--ink);
   }
   .seg > button[aria-pressed="true"] {
-    background: var(--surface);
+    background: var(--raised);
+    border-color: var(--line);
     color: var(--ink);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+    box-shadow: 0 1px 2px rgb(31 28 23 / 0.07);
   }
 
   .anim-pop {
@@ -451,4 +476,23 @@ input[type="range"] {
   .anim-fade {
     animation: fade-in 0.14s ease-out;
   }
+}
+
+/* Custom dropdown trigger (ui/Select.tsx) reuses .select sizing but draws its own chevron. */
+.ui-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px !important;
+  background-image: none !important;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.ui-select[aria-expanded="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }

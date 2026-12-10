@@ -11,6 +11,7 @@ import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
 import { SnapshotPolicyDialog } from './SnapshotPolicyDialog'
+import { Select } from '../../ui/Select'
 
 type Row = BackupInfo & { account_id: string }
 const FREE_BACKUPS = 5
@@ -245,13 +246,13 @@ export function BackupsPage({ route }: { route: Route }) {
             <input className="input" value={rname} onChange={(e) => setRname(e.target.value)} />
           </Field>
           <Field label="可用域">
-            <select className="select" value={ad} onChange={(e) => setAd(e.target.value)} disabled={!ads}>
+            <Select className="select" value={ad} onChange={(e) => setAd(e.target.value)} disabled={!ads}>
               {(ads ?? []).map((a) => (
                 <option key={a} value={a}>
                   {shortAd(a)}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         </div>
         <p className="mt-3 text-[12px] text-ink-3">恢复会创建一个新卷，不会覆盖原卷；新卷同样占用 200 GB 免费存储额度。</p>

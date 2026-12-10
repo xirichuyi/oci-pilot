@@ -6,6 +6,7 @@ import { errMsg } from '../../lib/hooks'
 import { Field, SearchInput } from '../../ui/bits'
 import { Drawer } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
+import { Select } from '../../ui/Select'
 
 const PRESETS = [
   { id: 'a1-1', label: 'ARM 1C / 6G', shape: 'VM.Standard.A1.Flex', ocpus: 1, mem: 6 },
@@ -263,11 +264,11 @@ export function CreateGrabDrawer({
               />
             </Field>
             <Field label="系统镜像">
-              <select value={os} onChange={(e) => setOs(e.target.value)} className="select">
+              <Select value={os} onChange={(e) => setOs(e.target.value)} className="select">
                 <option value="Canonical Ubuntu">Canonical Ubuntu</option>
                 <option value="Oracle Linux">Oracle Linux</option>
                 <option value="Oracle Linux Cloud Developer">Oracle Linux Cloud Developer</option>
-              </select>
+              </Select>
             </Field>
             <Field label="重试间隔（秒）" hint="过短容易触发 429 限流，建议 30–60">
               <input type="number" min={10} value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))} className="input" />
@@ -276,12 +277,12 @@ export function CreateGrabDrawer({
               <input type="number" min={0} max={300} value={jitter} onChange={(e) => setJitter(Number(e.target.value))} className="input" />
             </Field>
             <Field label="区域" hint={regionOptions.length > 1 ? '只对订阅了该区域的账号生效' : undefined}>
-              <select value={region} onChange={(e) => setRegion(e.target.value)} className="select">
+              <Select value={region} onChange={(e) => setRegion(e.target.value)} className="select">
                 <option value="">各账号的默认区域</option>
                 {regionOptions.map((r) => (
                   <option key={r}>{r}</option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <Field label="可用域" hint="不勾选 = 轮询全部可用域">
               <div className="flex h-8 items-center gap-3">

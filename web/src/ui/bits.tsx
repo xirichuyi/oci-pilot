@@ -46,13 +46,13 @@ export function PageHeader({
     <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
       <div className="flex min-w-0 items-start gap-3">
         {Icon && (
-          <span className="mt-0.5 flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-accent-soft text-accent">
+          <span className="mt-1 flex h-9 w-9 flex-none items-center justify-center rounded-[10px] bg-accent-soft text-accent">
             <Icon className="h-[18px] w-[18px]" />
           </span>
         )}
         <div className="min-w-0">
-          <h1 className="text-[20px] font-semibold leading-tight tracking-[-0.01em]">{title}</h1>
-          {description && <p className="mt-1 max-w-[80ch] text-[13px] text-ink-3">{description}</p>}
+          <h1 className="text-[26px] font-semibold leading-tight">{title}</h1>
+          {description && <p className="mt-1.5 max-w-[80ch] text-[13.5px] leading-relaxed text-ink-2">{description}</p>}
         </div>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
@@ -146,12 +146,12 @@ export function Section({ title, actions, children, pad = true }: { title?: Reac
   return (
     <section className="card">
       {(title || actions) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-          <h2 className="text-[14px] font-semibold">{title}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5">
+          <h2 className="text-[17px] font-semibold">{title}</h2>
           {actions && <div className="flex items-center gap-2">{actions}</div>}
         </div>
       )}
-      <div className={pad ? 'p-4' : ''}>{children}</div>
+      <div className={pad ? 'px-5 py-4' : ''}>{children}</div>
     </section>
   )
 }
@@ -297,7 +297,7 @@ export function EmptyState({ icon: Icon, title, children, action }: { icon?: Luc
           <Icon className="h-5 w-5" />
         </span>
       )}
-      <h3 className="text-[15px] font-semibold">{title}</h3>
+      <h3 className="font-display text-[19px] font-semibold">{title}</h3>
       {children && <div className="mt-1 max-w-md text-[13px] text-ink-3">{children}</div>}
       {action && <div className="mt-4">{action}</div>}
     </div>
