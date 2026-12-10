@@ -22,6 +22,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
   const [attach, setAttach] = useState<string[]>(() => (route.query.get('orphaned') === '1' ? ['orphan'] : []))
   const [accs, setAccs] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
+  const [expandQuota, setExpandQuota] = useState(false)
   const [resize, setResize] = useState<Row | null>(null)
   const [size, setSize] = useState(100)
   const [del, setDel] = useState<Row[] | null>(null)
@@ -92,7 +93,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
       sortValue: (r) => r.display_name,
       cell: (r) => (
         <div className="min-w-0">
-          <span className="block max-w-[280px] truncate font-medium" title={r.display_name}>
+          <span className="block max-w-[220px] truncate font-medium" title={r.display_name}>
             {r.display_name}
           </span>
           <span className="text-[12px] text-ink-3">{shortAd(r.availability_domain)}</span>
@@ -117,7 +118,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
       ),
     },
     { id: 'size', header: '容量', align: 'right', sortValue: (r) => r.size_in_gbs, cell: (r) => `${r.size_in_gbs} GB` },
-    { id: 'vpu', header: '性能 (VPU/GB)', align: 'right', sortValue: (r) => r.vpus_per_gb, cell: (r) => r.vpus_per_gb },
+    { id: 'vpu', header: 'VPU/GB', align: 'right', sortValue: (r) => r.vpus_per_gb, cell: (r) => r.vpus_per_gb },
     { id: 'state', header: '生命周期', hidden: true, sortValue: (r) => r.lifecycle_state, cell: (r) => <span className="text-ink-2">{r.lifecycle_state}</span> },
     { id: 'created', header: '创建时间', sortValue: (r) => r.time_created, cell: (r) => <span className="text-ink-2">{fmtTime(r.time_created)}</span> },
     { id: 'ocid', header: 'OCID', hidden: true, cell: (r) => <Copyable value={r.id} label="OCID" truncate={20} /> },
@@ -146,10 +147,64 @@ export function BootVolumesPage({ route }: { route: Route }) {
 
       {ids.length === 1 && rows.length > 0 && (
         <div className="card mb-4 max-w-md p-4">
-          <div className="mb-2 text-[12px] font-semibold text-ink-2">免费存储额度</div>
+          <div className="mb-2 flex items-center justify-between text-[12px]">
+            <span className="font-semibold text-ink-2">免费存储额度 · {app.accountName(ids[0])}</span>
+            <span className="text-ink-3">单号上限 {FREE_GB} GB</span>
+          </div>
           <Meter used={usage.get(ids[0]) ?? 0} limit={FREE_GB} unit="GB" />
         </div>
       )}
+
+      {ids.length > 1 && rows.length > 0 && (() => {
+        const perAcc = ids
+          .map((id) => ({ id, name: app.accountName(id), used: usage.get(id) ?? 0 }))
+          .sort((a, b) => b.used - a.used)
+        const totalUsed = perAcc.reduce((s, a) => s + a.used, 0)
+        const totalLimit = ids.length * FREE_GB
+        const overCnt = perAcc.filter((a) => a.used > FREE_GB).length
+        const nearCnt = perAcc.filter((a) => a.used >= 180 && a.used <= FREE_GB).length
+        const shown = expandQuota ? perAcc : perAcc.slice(0, 6)
+        return (
+          <div className="card mb-4 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <span className="font-semibold text-ink">多账号免费存储额度</span>
+                <span className="text-ink-2">
+                  总计 <b>{totalUsed}</b> / {totalLimit} GB（{ids.length} 个账号 × {FREE_GB} GB）
+                </span>
+                {overCnt > 0 && <Badge tone="bad" dot>{overCnt} 个账号已超 200 GB</Badge>}
+                {nearCnt > 0 && <Badge tone="warn" dot>{nearCnt} 个接近上限</Badge>}
+              </div>
+              {perAcc.length > 6 && (
+                <button type="button" className="link text-[12px]" onClick={() => setExpandQuota((v) => !v)}>
+                  {expandQuota ? '收起' : `展开全部 ${perAcc.length} 个账号`}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {shown.map((a) => {
+                const active = accs.length === 1 && accs[0] === a.id
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => setAccs(active ? [] : [a.id])}
+                    className={`rounded-lg border p-2.5 text-left transition-colors ${
+                      active ? 'border-accent bg-accent-soft/40' : 'border-line bg-surface-2 hover:border-line-strong'
+                    }`}
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
+                      <span className="truncate font-medium text-ink">{a.name}</span>
+                      {a.used > FREE_GB && <span className="flex-none text-[11px] font-semibold text-bad">超额</span>}
+                    </div>
+                    <Meter used={a.used} limit={FREE_GB} unit="GB" />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )
+      })()}
 
       {!loading && rows.length === 0 && errors.length === 0 ? (
         <EmptyState icon={HardDrive} title="没有引导卷">
