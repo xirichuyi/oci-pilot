@@ -13,7 +13,24 @@ use tokio::sync::RwLock;
 
 use crate::api::AppState;
 
-const MAX_CACHE_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MB
+const MAX_CACHE_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MB stored at most
+const MAX_PASSTHROUGH_BYTES: usize = 256 * 1024 * 1024;
+
+static GLOBAL: std::sync::OnceLock<ApiCache> = std::sync::OnceLock::new();
+
+/// Register the process-wide cache so background jobs (grabber, workflows, bot, tasks) can invalidate it.
+pub fn set_global(cache: ApiCache) {
+    let _ = GLOBAL.set(cache);
+}
+
+/// Drop cached reads for an account after a change made outside an HTTP request.
+pub fn invalidate(account_id: &str) {
+    if let Some(c) = GLOBAL.get() {
+        let c = c.clone();
+        let id = account_id.to_string();
+        tokio::spawn(async move { c.invalidate_account(&id).await });
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CacheEntry {
@@ -110,11 +127,12 @@ impl ApiCache {
         }
     }
 
-    pub async fn invalidate_fleet(&self) {
+    /// Drop everything except quasi-static metadata (regions, images, subnets…).
+    pub async fn invalidate_dynamic(&self) {
         let removed = {
             let mut map = self.entries.write().await;
             let before = map.len();
-            map.retain(|k, _| !k.starts_with("/fleet/"));
+            map.retain(|k, _| ttl_for_path(k.split('?').next().unwrap_or(k)).is_some_and(|t| t >= 6 * 3600));
             before != map.len()
         };
         if removed {
@@ -257,8 +275,9 @@ pub async fn cache_middleware(State(state): State<AppState>, req: Request, next:
         if resp.status().is_success() {
             if let Some(acc_id) = extract_account_id(&path) {
                 state.cache.invalidate_account(acc_id).await;
-            } else if path.starts_with("/fleet/") || path.starts_with("/accounts") {
-                state.cache.clear().await;
+            } else {
+                // Tasks, grab jobs, automation, batch account ops… may touch any account.
+                state.cache.invalidate_dynamic().await;
             }
         }
         return resp;
@@ -296,18 +315,23 @@ pub async fn cache_middleware(State(state): State<AppState>, req: Request, next:
     }
 
     let (mut parts, body) = resp.into_parts();
-    let bytes = match to_bytes(body, MAX_CACHE_BODY_BYTES).await {
+    // Buffer generously; only bodies up to MAX_CACHE_BODY_BYTES are stored, larger ones are passed through.
+    let bytes = match to_bytes(body, MAX_PASSTHROUGH_BYTES).await {
         Ok(b) => b,
-        Err(_) => {
+        Err(e) => {
+            tracing::warn!("cache: failed to buffer {}: {}", key, e);
             return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Body::empty())
+                .status(StatusCode::BAD_GATEWAY)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"error":"响应过大，无法读取"}"#))
                 .unwrap();
         }
     };
 
-    if let Ok(text) = std::str::from_utf8(&bytes) {
-        state.cache.put(key, text.to_string(), ttl).await;
+    if bytes.len() <= MAX_CACHE_BODY_BYTES {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            state.cache.put(key, text.to_string(), ttl).await;
+        }
     }
     parts.headers.insert(
         "x-cache",

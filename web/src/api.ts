@@ -351,8 +351,19 @@ export function setPilotToken(token: string) {
   } catch {}
 }
 
+/** Until this time, GET requests ask the server to skip its response cache. */
+let freshUntil = 0
+/** Make reads in the next `ms` bypass the server cache (explicit refresh, polling after an action). */
+export function wantFresh(ms = 4000) {
+  freshUntil = Math.max(freshUntil, Date.now() + ms)
+}
+
 export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getPilotToken()
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (method === 'GET' && Date.now() < freshUntil && !/[?&]refresh=/.test(path)) {
+    path += `${path.includes('?') ? '&' : '?'}refresh=1`
+  }
   const res = await fetch(`/api${path}`, {
     headers: {
       'Content-Type': 'application/json',
@@ -367,6 +378,11 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     throw new Error(data?.error || `HTTP ${res.status}`)
+  }
+  if (method !== 'GET' && !path.startsWith('/auth/')) {
+    // A write changed something: client list caches are stale and the next reads should be fresh.
+    wantFresh(8000)
+    window.dispatchEvent(new Event('oci-data-changed'))
   }
   return data as T
 }

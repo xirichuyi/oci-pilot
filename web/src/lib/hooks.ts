@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { wantFresh } from '../api'
 
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -10,7 +11,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   const seq = useRef(0)
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const reload = useCallback(async (silent = false) => {
+  const load = useCallback(async (silent = false) => {
     const id = ++seq.current
     if (!silent) setLoading(true)
     try {
@@ -26,9 +27,18 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
     }
   }, deps)
 
+  // First load may use the server cache; any explicit reload (refresh button, after an action,
+  // polling) asks for fresh data.
   useEffect(() => {
-    reload()
-  }, [reload])
+    load()
+  }, [load])
+  const reload = useCallback(
+    (silent = false) => {
+      wantFresh()
+      return load(silent)
+    },
+    [load],
+  )
 
   return { data, setData, loading, error, reload }
 }
@@ -71,6 +81,8 @@ export type FanoutError = { account_id: string; error: string }
 export type FanoutResult<T> = { rows: (T & { account_id: string })[]; errors: FanoutError[] }
 
 const fanoutCache = new Map<string, { at: number; rows: unknown[]; errors: FanoutError[] }>()
+// Any successful write (see api.ts req) makes cached lists stale.
+window.addEventListener('oci-data-changed', () => fanoutCache.clear())
 export function clearFanoutCache(prefix?: string) {
   if (!prefix) {
     fanoutCache.clear()
@@ -182,7 +194,13 @@ export function useFanout<T>(
     run(false)
   }, [run])
 
-  const reload = useCallback((_silent?: boolean) => run(true), [run])
+  const reload = useCallback(
+    (_silent?: boolean) => {
+      wantFresh()
+      return run(true)
+    },
+    [run],
+  )
   return { data: { rows, errors }, rows, errors, loading, progress, reload }
 }
 

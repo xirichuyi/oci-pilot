@@ -62,7 +62,7 @@ export function CreateInstanceDrawer({ open, onClose, onCreated }: { open: boole
   const [busy, setBusy] = useState(false)
   const [capacityErr, setCapacityErr] = useState('')
 
-  const accountId = acc || (app.scope !== 'ALL' ? app.scope : app.accounts[0]?.id ?? '')
+  const accountId = acc || ((app.scope !== 'ALL' && app.scopedIds[0]) || app.accounts[0]?.id || '')
   const account = app.accounts.find((a) => a.id === accountId)
   const regionOpts = account?.subscribed_regions?.length ? account.subscribed_regions : account ? [account.region] : []
   const reg = regionOpts.includes(region) ? region : regionOpts[0] ?? ''

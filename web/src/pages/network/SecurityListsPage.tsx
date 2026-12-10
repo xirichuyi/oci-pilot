@@ -224,7 +224,7 @@ function InitNetworkDialog({ open, onClose, onDone }: { open: boolean; onClose: 
   const [acc, setAcc] = useState('')
   const [region, setRegion] = useState('')
   const [busy, setBusy] = useState(false)
-  const value = acc || (app.scope !== 'ALL' ? app.scope : app.accounts[0]?.id ?? '')
+  const value = acc || ((app.scope !== 'ALL' && app.scopedIds[0]) || app.accounts[0]?.id || '')
   const account = app.accounts.find((a) => a.id === value)
   const regionOpts = account?.subscribed_regions?.length ? account.subscribed_regions : account ? [account.region] : []
   const reg = regionOpts.includes(region) ? region : regionOpts[0] ?? ''

@@ -47,9 +47,9 @@ export function IpHuntPage({ route }: { route: Route }) {
     const term = q.trim().toLowerCase()
     return (data ?? [])
       .filter((t) => !kind || t.kind.startsWith(kind))
-      .filter((t) => app.scope === 'ALL' || t.account_id === app.scope)
+      .filter((t) => app.scopedIds.includes(t.account_id))
       .filter((t) => !term || `${t.title} ${t.account_name} ${(t.params.cidrs ?? []).join(' ')} ${t.result?.ip ?? ''}`.toLowerCase().includes(term))
-  }, [data, q, app.scope, kind])
+  }, [data, q, app.scopedIds, kind])
 
   const exitRescue = (t: TaskView) =>
     api2
@@ -281,7 +281,7 @@ function NewHuntDialog({ open, onClose, onDone }: { open: boolean; onClose: () =
   const [max, setMax] = useState(30)
   const [interval, setIntervalSec] = useState(30)
   const [busy, setBusy] = useState(false)
-  const accountId = acc || (app.scope !== 'ALL' ? app.scope : app.accounts[0]?.id ?? '')
+  const accountId = acc || ((app.scope !== 'ALL' && app.scopedIds[0]) || app.accounts[0]?.id || '')
   const account = app.accounts.find((a) => a.id === accountId)
   const regionOpts = account?.subscribed_regions?.length ? account.subscribed_regions : account ? [account.region] : []
   const reg = regionOpts.includes(region) ? region : regionOpts[0] ?? ''

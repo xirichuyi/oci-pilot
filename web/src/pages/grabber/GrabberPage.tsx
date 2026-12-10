@@ -67,11 +67,11 @@ export function GrabberPage({ route }: { route: Route }) {
     const term = q.trim().toLowerCase()
     return jobs.filter((j) => {
       if (filter !== 'ALL' && j.status !== filter) return false
-      if (app.scope !== 'ALL' && j.account_id !== app.scope) return false
+      if (!app.scopedIds.includes(j.account_id)) return false
       if (!term) return true
       return `${j.display_name} ${j.account_name} ${j.region} ${j.shape} ${j.public_ip ?? ''}`.toLowerCase().includes(term)
     })
-  }, [jobs, filter, q, app.scope])
+  }, [jobs, filter, q, app.scopedIds])
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     try {

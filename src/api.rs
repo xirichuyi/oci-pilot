@@ -378,9 +378,48 @@ async fn account_regions(State(state): State<AppState>, Path(id): Path<String>) 
 }
 
 async fn delete_account(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    // Stop background work that targets this account before it disappears.
+    for j in state.grabber.list_jobs().await {
+        if j.account_id == id && j.status == "RUNNING" {
+            let _ = state.grabber.stop_job(&j.id).await;
+        }
+    }
+    for t in state.tasks.list().await {
+        if t.account_id == id && t.status == "RUNNING" {
+            let _ = state.tasks.stop(&t.id).await;
+        }
+    }
     let mut cfg = state.config.write().await;
     cfg.accounts.retain(|a| a.id != id);
+    // Drop automation bound to the account. A workflow limited to it alone is disabled rather than
+    // left with an empty account list, which would mean "all accounts".
+    cfg.automation.snapshots.retain(|p| p.account_id != id);
+    cfg.automation.ddns_records.retain(|r| r.account_id != id);
+    for w in cfg.automation.workflows.iter_mut() {
+        if w.account_ids.iter().any(|a| a == &id) {
+            w.account_ids.retain(|a| a != &id);
+            if w.account_ids.is_empty() {
+                w.enabled = false;
+                w.last_result = Some("已停用：限定的账号已被删除".into());
+            }
+        }
+        for a in w.actions.iter_mut() {
+            let stale = match a {
+                crate::config::WfAction::Power { target, .. } | crate::config::WfAction::ChangeIp { target } => {
+                    target.as_ref().is_some_and(|t| t.account_id == id)
+                }
+                _ => false,
+            };
+            if stale {
+                w.enabled = false;
+                w.last_result = Some("已停用：动作的目标实例所属账号已被删除".into());
+            }
+        }
+    }
     save(&state, &cfg).await?;
+    drop(cfg);
+    state.health_history.remove(&id).await;
+    state.cache.invalidate_dynamic().await;
     Ok(Json(json!({ "deleted": id })))
 }
 
@@ -1701,7 +1740,11 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
         tasks: TaskManager::default(),
         manual_ops: Arc::new(Mutex::new(HashMap::new())),
         pending_totp: Arc::new(Mutex::new(None)),
-        cache: crate::cache::ApiCache::load(data_dir.join("cache.json")),
+        cache: {
+            let c = crate::cache::ApiCache::load(data_dir.join("cache.json"));
+            crate::cache::set_global(c.clone());
+            c
+        },
         health_history: crate::health_history::HealthHistoryStore::load(data_dir.join("health_history.json")),
     };
     {

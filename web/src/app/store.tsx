@@ -147,8 +147,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const g = scope.slice(6)
       return accounts.filter((a) => (a.group || '').trim() === g).map((a) => a.id)
     }
-    return [scope]
+    return accounts.some((a) => a.id === scope) ? [scope] : []
   }, [scope, accounts])
+
+  // A scope that points at a deleted account or an emptied group falls back to all accounts.
+  useEffect(() => {
+    if (accountsLoaded && scope !== 'ALL' && scopedIds.length === 0) setScopeRaw('ALL')
+  }, [accountsLoaded, scope, scopedIds.length, setScopeRaw])
 
   const value: AppState = {
     accounts,

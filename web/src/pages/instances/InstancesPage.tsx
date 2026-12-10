@@ -176,7 +176,7 @@ export function InstancesPage({ route }: { route: Route }) {
         title="实例"
         description={
           <>
-            {isAll ? `全部 ${accounts.length} 个账号` : `账号「${accountName(scope)}」`}下的计算实例。点名称查看详情，行尾 ⋯ 打开全部操作。
+            {scope === 'ALL' ? `全部 ${accounts.length} 个账号` : scope.startsWith('GROUP:') ? `分组「${scope.slice(6)}」的 ${scopedIds.length} 个账号` : `账号「${accountName(scope)}」`}下的计算实例。点名称查看详情，行尾 ⋯ 打开全部操作。
             {transitional && <span className="ml-1 text-warn">有实例在状态切换中，每 5 秒自动刷新。</span>}
           </>
         }
@@ -202,7 +202,7 @@ export function InstancesPage({ route }: { route: Route }) {
               width={230}
               items={[
                 { label: '立即创建', icon: Plus, hint: '尝试一次，适合有货的规格', onSelect: () => setQuery({ create: '1' }) },
-                { label: '抢机（后台持续重试）', icon: Rocket, hint: '适合 ARM 等经常缺货的规格', onSelect: () => navigate(`/compute/grabber?create=1${isAll ? '' : `&accounts=${encodeURIComponent(scope)}`}`) },
+                { label: '抢机（后台持续重试）', icon: Rocket, hint: '适合 ARM 等经常缺货的规格', onSelect: () => navigate(`/compute/grabber?create=1${scope === 'ALL' ? '' : `&accounts=${encodeURIComponent(scopedIds.join(','))}`}`) },
               ]}
               trigger={(p) => (
                 <button className="btn btn-primary" {...p}>

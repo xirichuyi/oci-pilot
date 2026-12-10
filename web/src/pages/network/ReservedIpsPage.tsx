@@ -245,7 +245,7 @@ function CreateIpDialog({ open, onClose, onDone }: { open: boolean; onClose: () 
   const [name, setName] = useState('')
   const [inst, setInst] = useState('')
   const [busy, setBusy] = useState(false)
-  const accountId = acc || (app.scope !== 'ALL' ? app.scope : app.accounts[0]?.id ?? '')
+  const accountId = acc || ((app.scope !== 'ALL' && app.scopedIds[0]) || app.accounts[0]?.id || '')
   const account = app.accounts.find((a) => a.id === accountId)
   const regionOpts = account?.subscribed_regions?.length ? account.subscribed_regions : account ? [account.region] : []
   const reg = regionOpts.includes(region) ? region : regionOpts[0] ?? ''
