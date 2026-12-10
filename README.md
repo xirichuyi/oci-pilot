@@ -172,3 +172,8 @@ oci-pilot grab --account frankfurt --ocpus 2 --memory 12 --disk 50 --interval 40
 ## License
 
 MIT
+
+---
+
+社区交流：[LINUX DO](https://linux.do/)
+
