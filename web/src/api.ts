@@ -1,0 +1,192 @@
+export interface AccountSummary {
+  id: string
+  name: string
+  user: string
+  fingerprint: string
+  tenancy: string
+  region: string
+  compartment_id?: string | null
+  has_private_key: boolean
+  default_ssh_pub_key?: string | null
+}
+
+export interface HealthReport {
+  account_id: string
+  account_name: string
+  region: string
+  status: 'ALIVE' | 'AUTH_FAILED' | 'RATE_LIMITED' | 'ERROR'
+  http_status: number
+  latency_ms: number
+  availability_domains: string[]
+  message: string
+}
+
+export interface FreeTierAudit {
+  arm_ocpus_used: number
+  arm_ocpus_limit: number
+  arm_memory_gb_used: number
+  arm_memory_gb_limit: number
+  amd_micro_used: number
+  amd_micro_limit: number
+  boot_volume_gb_used: number
+  boot_volume_gb_limit: number
+  orphaned_volumes_count: number
+  total_instances: number
+  running_instances: number
+}
+
+export interface InstanceInfo {
+  id: string
+  display_name: string
+  lifecycle_state: string
+  shape: string
+  ocpus: number
+  memory_in_gbs: number
+  availability_domain: string
+  region: string
+  time_created: string
+  public_ip?: string | null
+  private_ip?: string | null
+  vnic_id?: string | null
+}
+
+export interface SecurityListInfo {
+  id: string
+  display_name: string
+  vcn_id: string
+  ingress_count: number
+  egress_count: number
+  ingress_rules: Record<string, unknown>[]
+  egress_rules: Record<string, unknown>[]
+}
+
+export interface BootVolumeInfo {
+  id: string
+  display_name: string
+  availability_domain: string
+  size_in_gbs: number
+  vpus_per_gb: number
+  lifecycle_state: string
+  is_orphaned: boolean
+  time_created: string
+}
+
+export interface GrabJobView {
+  id: string
+  account_id: string
+  account_name: string
+  region: string
+  display_name: string
+  shape: string
+  ocpus: number
+  memory_in_gbs: number
+  boot_volume_gb: number
+  interval_sec: number
+  status: 'RUNNING' | 'SUCCEEDED' | 'STOPPED' | 'FAILED'
+  attempts: number
+  started_at: string
+  created_instance_id?: string | null
+  public_ip?: string | null
+  logs: string[]
+}
+
+export interface NotifyConfig {
+  telegram_bot_token: string
+  telegram_chat_id: string
+  webhook_url: string
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`)
+  }
+  return data as T
+}
+
+export const api = {
+  listAccounts: () => req<AccountSummary[]>('/accounts'),
+  addAccount: (payload: {
+    name: string
+    ini_config: string
+    private_key_pem: string
+    default_ssh_pub_key?: string
+  }) => req<AccountSummary>('/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteAccount: (id: string) => req(`/accounts/${id}`, { method: 'DELETE' }),
+
+  healthAll: () => req<HealthReport[]>('/health'),
+  healthOne: (id: string) => req<HealthReport>(`/accounts/${id}/health`),
+  audit: (id: string) => req<FreeTierAudit>(`/accounts/${id}/audit`),
+
+  listInstances: (id: string) => req<InstanceInfo[]>(`/accounts/${id}/instances`),
+  instanceAction: (id: string, instId: string, action: string) =>
+    req(`/accounts/${id}/instances/${instId}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  resizeInstance: (id: string, instId: string, ocpus: number, memory_in_gbs: number) =>
+    req(`/accounts/${id}/instances/${instId}/resize`, {
+      method: 'PUT',
+      body: JSON.stringify({ ocpus, memory_in_gbs }),
+    }),
+  changeIp: (id: string, instId: string) =>
+    req<{ old_ip?: string; new_ip: string }>(`/accounts/${id}/instances/${instId}/change-ip`, {
+      method: 'POST',
+    }),
+  terminateInstance: (id: string, instId: string, preserveBootVolume = false) =>
+    req(`/accounts/${id}/instances/${instId}?preserve_boot_volume=${preserveBootVolume}`, {
+      method: 'DELETE',
+    }),
+
+  listSecurityLists: (id: string) => req<SecurityListInfo[]>(`/accounts/${id}/security-lists`),
+  openAllPorts: (id: string, slId: string) =>
+    req(`/accounts/${id}/security-lists/${slId}/open-all`, { method: 'POST' }),
+  addPortRule: (
+    id: string,
+    slId: string,
+    payload: { protocol: string; port_min: number; port_max: number; cidr?: string; description?: string },
+  ) =>
+    req(`/accounts/${id}/security-lists/${slId}/add-port`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  initNetwork: (id: string) => req(`/accounts/${id}/network/init`, { method: 'POST' }),
+
+  listBootVolumes: (id: string) => req<BootVolumeInfo[]>(`/accounts/${id}/boot-volumes`),
+  resizeBootVolume: (id: string, bvId: string, size_in_gbs: number) =>
+    req(`/accounts/${id}/boot-volumes/${bvId}/resize`, {
+      method: 'PUT',
+      body: JSON.stringify({ size_in_gbs }),
+    }),
+  deleteBootVolume: (id: string, bvId: string) =>
+    req(`/accounts/${id}/boot-volumes/${bvId}`, { method: 'DELETE' }),
+  backupBootVolume: (id: string, bvId: string) =>
+    req(`/accounts/${id}/boot-volumes/${bvId}/backup`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  listGrabJobs: () => req<GrabJobView[]>('/grabber/jobs'),
+  startGrabJob: (payload: {
+    account_id: string
+    display_name: string
+    shape: string
+    ocpus: number
+    memory_in_gbs: number
+    boot_volume_gb: number
+    interval_sec: number
+    os_filter?: string
+    ssh_public_key?: string
+    cloud_init_script?: string
+  }) => req<GrabJobView>('/grabber/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  stopGrabJob: (jobId: string) => req(`/grabber/jobs/${jobId}/stop`, { method: 'POST' }),
+
+  getNotify: () => req<NotifyConfig>('/notify'),
+  updateNotify: (cfg: NotifyConfig) =>
+    req<NotifyConfig>('/notify', { method: 'PUT', body: JSON.stringify(cfg) }),
+  testNotify: () => req<{ results: string[] }>('/notify/test', { method: 'POST' }),
+}

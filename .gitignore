@@ -1,0 +1,22 @@
+# Rust
+/target/
+Cargo.lock
+
+# Frontend
+/web/node_modules/
+/web/dist/
+
+# Runtime secrets & user data (NEVER commit!)
+/data/
+*.pem
+*.key
+.env
+.env.*
+accounts.json
+oci_config
+ssh_id_*
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

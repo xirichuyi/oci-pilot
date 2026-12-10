@@ -1,0 +1,266 @@
+mod api;
+mod config;
+mod grabber;
+mod notify;
+mod oci;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use config::{AccountConfig, default_config_path, load_config, parse_oci_ini, save_config};
+use grabber::{GrabRequest, GrabberManager};
+use oci::{OciClient, compute, identity, network};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "oci-pilot",
+    version,
+    about = "OCI Pilot — Oracle Cloud Infrastructure All-in-One Control Plane, Grabber & CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Start the Web UI + REST API server
+    Serve {
+        #[arg(long, default_value = "0.0.0.0")]
+        host: String,
+        #[arg(long, default_value_t = 8088)]
+        port: u16,
+    },
+    /// Import an OCI account from standard ~/.oci/config + private key PEM
+    AddAccount {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        config_file: PathBuf,
+        #[arg(long)]
+        key_file: PathBuf,
+        #[arg(long)]
+        ssh_pub_file: Option<PathBuf>,
+    },
+    /// Probe health of one or all configured OCI accounts
+    Health {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Show Always Free quota usage audit for an account
+    Audit {
+        #[arg(long)]
+        account: String,
+    },
+    /// List all compute instances with public/private IPs
+    Instances {
+        #[arg(long)]
+        account: String,
+    },
+    /// Power control: START | STOP | SOFTSTOP | RESET | SOFTRESET
+    Power {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        instance: String,
+        #[arg(long)]
+        action: String,
+    },
+    /// Resize a Flex instance (OCPU & RAM)
+    Resize {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        instance: String,
+        #[arg(long)]
+        ocpus: f64,
+        #[arg(long)]
+        memory: f64,
+    },
+    /// One-click rotate ephemeral public IP of an instance
+    ChangeIp {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        instance: String,
+    },
+    /// One-click open all ingress/egress ports (0.0.0.0/0) on a Security List
+    OpenPorts {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        security_list: String,
+    },
+    /// Continuously grab an ARM/AMD instance across all ADs until capacity is available
+    Grab {
+        #[arg(long)]
+        account: String,
+        #[arg(long, default_value = "VM.Standard.A1.Flex")]
+        shape: String,
+        #[arg(long, default_value_t = 2.0)]
+        ocpus: f64,
+        #[arg(long, default_value_t = 12.0)]
+        memory: f64,
+        #[arg(long, default_value_t = 50)]
+        disk: i64,
+        #[arg(long, default_value_t = 40)]
+        interval: u64,
+        #[arg(long, default_value = "oci-pilot-arm")]
+        display_name: String,
+    },
+}
+
+fn find_account<'a>(accounts: &'a [AccountConfig], query: &str) -> Result<&'a AccountConfig> {
+    accounts
+        .iter()
+        .find(|a| a.id == query || a.name.eq_ignore_ascii_case(query))
+        .with_context(|| format!("Account '{}' not found in config", query))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "oci_pilot=info,tower_http=info".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let cfg_path = default_config_path();
+
+    match cli.command {
+        Commands::Serve { host, port } => {
+            api::run_server(&host, port).await?;
+        }
+        Commands::AddAccount {
+            name,
+            config_file,
+            key_file,
+            ssh_pub_file,
+        } => {
+            let ini = fs::read_to_string(&config_file)?;
+            let pem = fs::read_to_string(&key_file)?;
+            let ssh_pub = match ssh_pub_file {
+                Some(p) => Some(fs::read_to_string(p)?),
+                None => None,
+            };
+            let acc = parse_oci_ini(name, &ini, pem, ssh_pub)?;
+            let _ = OciClient::new(acc.clone())?;
+            let mut cfg = load_config(&cfg_path)?;
+            cfg.accounts.push(acc.clone());
+            save_config(&cfg_path, &cfg)?;
+            println!("Added account '{}' (id={}, region={})", acc.name, acc.id, acc.region);
+        }
+        Commands::Health { account } => {
+            let cfg = load_config(&cfg_path)?;
+            let targets: Vec<&AccountConfig> = match account {
+                Some(q) => vec![find_account(&cfg.accounts, &q)?],
+                None => cfg.accounts.iter().collect(),
+            };
+            for acc in targets {
+                let client = OciClient::new(acc.clone())?;
+                let report = identity::health_check(&client).await;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
+        }
+        Commands::Audit { account } => {
+            let cfg = load_config(&cfg_path)?;
+            let client = OciClient::new(find_account(&cfg.accounts, &account)?.clone())?;
+            let audit = identity::free_tier_audit(&client).await?;
+            println!("{}", serde_json::to_string_pretty(&audit)?);
+        }
+        Commands::Instances { account } => {
+            let cfg = load_config(&cfg_path)?;
+            let client = OciClient::new(find_account(&cfg.accounts, &account)?.clone())?;
+            let insts = compute::list_instances_enriched(&client).await?;
+            println!("{}", serde_json::to_string_pretty(&insts)?);
+        }
+        Commands::Power {
+            account,
+            instance,
+            action,
+        } => {
+            let cfg = load_config(&cfg_path)?;
+            let client = OciClient::new(find_account(&cfg.accounts, &account)?.clone())?;
+            let res = compute::instance_action(&client, &instance, &action).await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::Resize {
+            account,
+            instance,
+            ocpus,
+            memory,
+        } => {
+            let cfg = load_config(&cfg_path)?;
+            let client = OciClient::new(find_account(&cfg.accounts, &account)?.clone())?;
+            let res = compute::resize_instance(&client, &instance, ocpus, memory, None).await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::ChangeIp { account, instance } => {
+            let cfg = load_config(&cfg_path)?;
+            let client = OciClient::new(find_account(&cfg.accounts, &account)?.clone())?;
+            let res = network::change_public_ip(&client, &instance).await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::OpenPorts {
+            account,
+            security_list,
+        } => {
+            let cfg = load_config(&cfg_path)?;
+            let client = OciClient::new(find_account(&cfg.accounts, &account)?.clone())?;
+            let res = network::open_all_ports(&client, &security_list).await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::Grab {
+            account,
+            shape,
+            ocpus,
+            memory,
+            disk,
+            interval,
+            display_name,
+        } => {
+            let cfg = load_config(&cfg_path)?;
+            let acc = find_account(&cfg.accounts, &account)?.clone();
+            let manager = GrabberManager::default();
+            let job = manager
+                .start_job(
+                    acc.clone(),
+                    cfg.notify.clone(),
+                    GrabRequest {
+                        account_id: acc.id.clone(),
+                        display_name,
+                        shape,
+                        ocpus,
+                        memory_in_gbs: memory,
+                        boot_volume_gb: disk,
+                        interval_sec: interval,
+                        os_filter: None,
+                        image_id: None,
+                        subnet_id: None,
+                        ssh_public_key: None,
+                        cloud_init_script: None,
+                    },
+                )
+                .await?;
+            println!("Grabber started (job_id={}). Press Ctrl+C to stop.", job.id);
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let jobs = manager.list_jobs().await;
+                if let Some(j) = jobs.into_iter().find(|x| x.id == job.id) {
+                    if let Some(last) = j.logs.last() {
+                        println!("{}", last);
+                    }
+                    if j.status != "RUNNING" {
+                        println!("Grabber finished with status: {}", j.status);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
