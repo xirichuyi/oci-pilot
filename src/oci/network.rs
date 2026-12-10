@@ -267,7 +267,7 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
 
     // Check if VNIC already has an IPv6
     if let Ok(existing_v6) = client
-        .get(&host, &format!("/20160918/ipv6s?vnicId={}", vnic_id))
+        .get(&host, &format!("/20160918/ipv6?vnicId={}", vnic_id))
         .await
     {
         if let Some(ip) = existing_v6
@@ -442,7 +442,7 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
 
     // 6. Allocate IPv6 address on the VNIC
     let created = client
-        .post(&host, "/20160918/ipv6s", Some(&json!({ "vnicId": vnic_id })))
+        .post(&host, "/20160918/ipv6", Some(&json!({ "vnicId": vnic_id })))
         .await
         .context("Failed to assign IPv6 address to VNIC")?;
 

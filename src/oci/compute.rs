@@ -91,7 +91,7 @@ pub async fn list_instances_enriched(client: &OciClient) -> Result<Vec<InstanceI
                     .and_then(Value::as_str)
                     .map(String::from);
             }
-            if let Ok(v6s) = client.get(&host, &format!("/20160918/ipv6s?vnicId={}", vid)).await {
+            if let Ok(v6s) = client.get(&host, &format!("/20160918/ipv6?vnicId={}", vid)).await {
                 ipv6 = v6s
                     .as_array()
                     .and_then(|a| a.first())
