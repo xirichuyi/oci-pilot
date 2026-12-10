@@ -93,10 +93,10 @@ export function BootVolumesPage({ route }: { route: Route }) {
       sortValue: (r) => r.display_name,
       cell: (r) => (
         <div className="min-w-0">
-          <span className="block max-w-[220px] truncate font-medium" title={r.display_name}>
+          <span className="block max-w-[170px] truncate font-medium" title={r.display_name}>
             {r.display_name}
           </span>
-          <span className="text-[12px] text-ink-3">{shortAd(r.availability_domain)}</span>
+          <span className="text-[11px] text-ink-3">{shortAd(r.availability_domain)}</span>
         </div>
       ),
     },
@@ -112,15 +112,27 @@ export function BootVolumesPage({ route }: { route: Route }) {
       hidden: ids.length <= 1,
       sortValue: (r) => app.accountName(r.account_id),
       cell: (r) => (
-        <a className="text-ink-2 hover:text-accent hover:underline" href={href(`/identity/accounts/${encodeURIComponent(r.account_id)}`)}>
+        <a className="block max-w-[130px] truncate text-ink-2 hover:text-accent hover:underline" title={app.accountName(r.account_id)} href={href(`/identity/accounts/${encodeURIComponent(r.account_id)}`)}>
           {app.accountName(r.account_id)}
         </a>
       ),
     },
-    { id: 'size', header: '容量', align: 'right', sortValue: (r) => r.size_in_gbs, cell: (r) => `${r.size_in_gbs} GB` },
-    { id: 'vpu', header: 'VPU/GB', align: 'right', sortValue: (r) => r.vpus_per_gb, cell: (r) => r.vpus_per_gb },
+    { id: 'size', header: '容量', align: 'right', sortValue: (r) => r.size_in_gbs, cell: (r) => `${r.size_in_gbs}G` },
+    { id: 'vpu', header: 'VPU', align: 'right', sortValue: (r) => r.vpus_per_gb, cell: (r) => r.vpus_per_gb },
     { id: 'state', header: '生命周期', hidden: true, sortValue: (r) => r.lifecycle_state, cell: (r) => <span className="text-ink-2">{r.lifecycle_state}</span> },
-    { id: 'created', header: '创建时间', sortValue: (r) => r.time_created, cell: (r) => <span className="text-ink-2">{fmtTime(r.time_created)}</span> },
+    {
+      id: 'created',
+      header: '创建时间',
+      sortValue: (r) => r.time_created,
+      cell: (r) => {
+        const full = fmtTime(r.time_created)
+        return (
+          <span className="whitespace-nowrap text-[12px] text-ink-2" title={full}>
+            {full.slice(0, 10)}
+          </span>
+        )
+      },
+    },
     { id: 'ocid', header: 'OCID', hidden: true, cell: (r) => <Copyable value={r.id} label="OCID" truncate={20} /> },
   ]
 
@@ -156,13 +168,15 @@ export function BootVolumesPage({ route }: { route: Route }) {
       )}
 
       {ids.length > 1 && rows.length > 0 && (() => {
+        const failedIds = new Set(errors.map((e) => e.account_id))
         const perAcc = ids
-          .map((id) => ({ id, name: app.accountName(id), used: usage.get(id) ?? 0 }))
-          .sort((a, b) => b.used - a.used)
-        const totalUsed = perAcc.reduce((s, a) => s + a.used, 0)
-        const totalLimit = ids.length * FREE_GB
-        const overCnt = perAcc.filter((a) => a.used > FREE_GB).length
-        const nearCnt = perAcc.filter((a) => a.used >= 180 && a.used <= FREE_GB).length
+          .map((id) => ({ id, name: app.accountName(id), used: usage.get(id) ?? 0, failed: failedIds.has(id) }))
+          .sort((a, b) => (a.failed !== b.failed ? (a.failed ? 1 : -1) : b.used - a.used))
+        const okAccs = perAcc.filter((a) => !a.failed)
+        const totalUsed = okAccs.reduce((s, a) => s + a.used, 0)
+        const totalLimit = okAccs.length * FREE_GB
+        const overCnt = okAccs.filter((a) => a.used > FREE_GB).length
+        const nearCnt = okAccs.filter((a) => a.used >= 180 && a.used <= FREE_GB).length
         const shown = expandQuota ? perAcc : perAcc.slice(0, 6)
         return (
           <div className="card mb-4 p-4">
@@ -170,7 +184,8 @@ export function BootVolumesPage({ route }: { route: Route }) {
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
                 <span className="font-semibold text-ink">多账号免费存储额度</span>
                 <span className="text-ink-2">
-                  总计 <b>{totalUsed}</b> / {totalLimit} GB（{ids.length} 个账号 × {FREE_GB} GB）
+                  总计 <b>{totalUsed}</b> / {totalLimit} GB（{okAccs.length} 个正常账号 × {FREE_GB} GB
+                  {failedIds.size > 0 ? `，${failedIds.size} 个加载失败` : ''}）
                 </span>
                 {overCnt > 0 && <Badge tone="bad" dot>{overCnt} 个账号已超 200 GB</Badge>}
                 {nearCnt > 0 && <Badge tone="warn" dot>{nearCnt} 个接近上限</Badge>}
@@ -188,16 +203,29 @@ export function BootVolumesPage({ route }: { route: Route }) {
                   <button
                     key={a.id}
                     type="button"
+                    disabled={a.failed}
                     onClick={() => setAccs(active ? [] : [a.id])}
                     className={`rounded-lg border p-2.5 text-left transition-colors ${
-                      active ? 'border-accent bg-accent-soft/40' : 'border-line bg-surface-2 hover:border-line-strong'
+                      a.failed
+                        ? 'cursor-not-allowed border-bad/25 bg-bad-soft/30 opacity-75'
+                        : active
+                          ? 'border-accent bg-accent-soft/40'
+                          : 'border-line bg-surface-2 hover:border-line-strong'
                     }`}
                   >
                     <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
                       <span className="truncate font-medium text-ink">{a.name}</span>
-                      {a.used > FREE_GB && <span className="flex-none text-[11px] font-semibold text-bad">超额</span>}
+                      {a.failed ? (
+                        <span className="flex-none text-[11px] font-semibold text-bad">加载失败</span>
+                      ) : a.used > FREE_GB ? (
+                        <span className="flex-none text-[11px] font-semibold text-bad">超额</span>
+                      ) : null}
                     </div>
-                    <Meter used={a.used} limit={FREE_GB} unit="GB" />
+                    {a.failed ? (
+                      <div className="py-1 text-[12px] text-ink-3">无法获取引导卷用量</div>
+                    ) : (
+                      <Meter used={a.used} limit={FREE_GB} unit="GB" />
+                    )}
                   </button>
                 )
               })}

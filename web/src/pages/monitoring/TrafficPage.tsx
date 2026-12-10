@@ -4,7 +4,7 @@ import { api2, EgressGuard, fmtBytes } from '../../api2'
 import { useApp } from '../../app/store'
 import { errMsg, useAsync } from '../../lib/hooks'
 import { href } from '../../lib/router'
-import { ErrorBanner, Field, PageHeader, Section } from '../../ui/bits'
+import { ErrorBanner, ErrorsBanner, Field, PageHeader, Section } from '../../ui/bits'
 import { Select } from '../../ui/Select'
 import { useToast } from '../../ui/toast'
 import { instPath } from '../instances/actions'
@@ -61,6 +61,11 @@ export function TrafficPage() {
         }
       />
       {fe.error && <ErrorBanner error={fe.error} onRetry={() => fe.reload()} />}
+      <ErrorsBanner
+        errors={rows.filter((a) => a.error).map((a) => ({ account_id: a.account_id, error: a.error! }))}
+        label={app.accountName}
+        onRetry={() => fe.reload()}
+      />
 
       <div className="mb-4 grid gap-4 lg:grid-cols-[1fr_360px]">
         <Section title={`合计 ${fmtBytes(total)}`} pad={false}>

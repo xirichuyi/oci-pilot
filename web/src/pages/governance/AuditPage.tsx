@@ -54,21 +54,46 @@ export function AuditPage({ route }: { route: Route }) {
   }, [rawRows, accs, q, src, onlySensitive, app])
 
   const columns: Column<AuditRow>[] = [
-    { id: 'time', header: '时间', lock: true, sortValue: (e) => e.time, cell: (e) => <span className="text-ink-2">{fmtTime(e.time)}</span> },
-    { id: 'account', header: '账号', hidden: !isAll, sortValue: (e) => app.accountName(e.account_id), cell: (e) => <span className="text-ink-2">{app.accountName(e.account_id)}</span> },
+    {
+      id: 'time',
+      header: '时间',
+      lock: true,
+      sortValue: (e) => e.time,
+      cell: (e) => {
+        const full = fmtTime(e.time)
+        return (
+          <span className="whitespace-nowrap text-[12px] text-ink-2" title={full}>
+            {full.slice(5)}
+          </span>
+        )
+      },
+    },
+    {
+      id: 'account',
+      header: '账号',
+      hidden: !isAll,
+      sortValue: (e) => app.accountName(e.account_id),
+      cell: (e) => (
+        <span className="block max-w-[120px] truncate text-ink-2" title={app.accountName(e.account_id)}>
+          {app.accountName(e.account_id)}
+        </span>
+      ),
+    },
     {
       id: 'event',
       header: '事件',
       sortValue: (e) => e.event_name,
       cell: (e) => (
         <span className="flex items-center gap-1.5">
-          <span className={SENSITIVE.test(e.event_name) ? 'font-semibold' : ''}>{e.event_name || '—'}</span>
+          <span className={`max-w-[160px] truncate ${SENSITIVE.test(e.event_name) ? 'font-semibold' : ''}`} title={e.event_name}>
+            {e.event_name || '—'}
+          </span>
           {SENSITIVE.test(e.event_name) && <Badge tone="warn">敏感</Badge>}
         </span>
       ),
     },
     { id: 'action', header: '方法', cell: (e) => <span className="mono text-[12px]">{e.action}</span> },
-    { id: 'principal', header: '操作者', sortValue: (e) => e.principal, cell: (e) => <span className="block max-w-[200px] truncate">{e.principal || '—'}</span> },
+    { id: 'principal', header: '操作者', sortValue: (e) => e.principal, cell: (e) => <span className="block max-w-[130px] truncate text-[12px]" title={e.principal}>{e.principal || '—'}</span> },
     { id: 'ip', header: '来源 IP', cell: (e) => <span className="mono text-[12px]">{e.ip || '—'}</span> },
     {
       id: 'status',

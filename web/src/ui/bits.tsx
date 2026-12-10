@@ -268,6 +268,7 @@ export function BulkBar({ count, onClear, children }: { count: number; onClear: 
 }
 
 export function Meter({ used, limit, unit, warnAt = 0.9 }: { used: number; limit: number; unit?: string; warnAt?: number }) {
+  const rawPct = limit > 0 ? Math.round((used / limit) * 100) : 0
   const pct = limit > 0 ? Math.min(1, used / limit) : 0
   const tone = used > limit ? 'bg-bad' : pct >= warnAt ? 'bg-warn' : 'bg-accent'
   return (
@@ -280,7 +281,7 @@ export function Meter({ used, limit, unit, warnAt = 0.9 }: { used: number; limit
             / {limit} {unit}
           </span>
         </span>
-        <span className="text-ink-3">{Math.round(pct * 100)}%</span>
+        <span className={used > limit ? 'font-semibold text-bad' : 'text-ink-3'}>{rawPct}%</span>
       </div>
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-3">
         <div className={`h-full rounded-full ${tone} transition-[width] duration-500`} style={{ width: `${pct * 100}%` }} />

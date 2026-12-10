@@ -166,10 +166,10 @@ export function AccountsPage({ route }: { route: Route }) {
       sortValue: (r) => r.account.tenancy_name || r.account.name,
       cell: ({ account: a }) => (
         <div className="min-w-0">
-          <a className="link block max-w-[240px] truncate" href={href(`/identity/accounts/${encodeURIComponent(a.id)}`)}>
+          <a className="link block max-w-[155px] truncate" title={a.tenancy_name || a.name} href={href(`/identity/accounts/${encodeURIComponent(a.id)}`)}>
             {a.tenancy_name || a.name}
           </a>
-          <span className="block max-w-[240px] truncate text-[12px] text-ink-3">{a.user_email || a.name}</span>
+          <span className="block max-w-[155px] truncate text-[11px] text-ink-3" title={a.user_email || a.name}>{a.user_email || a.name}</span>
         </div>
       ),
     },
@@ -179,7 +179,7 @@ export function AccountsPage({ route }: { route: Route }) {
       sortValue: (r) => r.account.account_type ?? 'Z',
       cell: ({ account: a }) => (
         <span className="flex items-center gap-1">
-          {a.account_type === 'FREE' ? <Badge tone="good">永久免费</Badge> : a.account_type === 'PAID' ? <Badge tone="info">试用/付费</Badge> : <Badge>未知</Badge>}
+          {a.account_type === 'FREE' ? <Badge tone="good">免费</Badge> : a.account_type === 'PAID' ? <Badge tone="info">付费</Badge> : <Badge>未知</Badge>}
           {a.proxy && <Badge>代理</Badge>}
         </span>
       ),
@@ -190,7 +190,7 @@ export function AccountsPage({ route }: { route: Route }) {
       sortValue: (r) => r.health?.status ?? 'ZZ',
       cell: ({ health: h }) =>
         h ? (
-          <span className="flex items-center gap-2" title={h.message}>
+          <span className="flex items-center gap-1.5" title={h.message}>
             <StateBadge state={h.status} />
             <span className="mono text-[11px] text-ink-3">{h.latency_ms}ms</span>
           </span>
@@ -203,9 +203,9 @@ export function AccountsPage({ route }: { route: Route }) {
       header: '区域',
       sortValue: (r) => r.account.region,
       cell: ({ account: a }) => (
-        <span className="text-ink-2" title={a.subscribed_regions?.join('\n')}>
+        <span className="block max-w-[115px] truncate text-[12px] text-ink-2" title={a.subscribed_regions?.join('\n') || a.home_region || a.region}>
           {a.home_region || a.region}
-          {(a.subscribed_regions?.length ?? 0) > 1 && <span className="ml-1 text-[12px] text-ink-3">+{a.subscribed_regions.length - 1}</span>}
+          {(a.subscribed_regions?.length ?? 0) > 1 && <span className="ml-0.5 text-[11px] text-ink-3">+{a.subscribed_regions.length - 1}</span>}
         </span>
       ),
     },
@@ -246,7 +246,7 @@ export function AccountsPage({ route }: { route: Route }) {
         if (!audit) return <span className="text-ink-3">—</span>
         const pct = Math.min(1, audit.boot_volume_gb_used / audit.boot_volume_gb_limit)
         return (
-          <div className="w-[120px]">
+          <div className="w-[88px]">
             <div className="flex justify-between text-[12px]">
               <span>{audit.boot_volume_gb_used} GB</span>
               {audit.orphaned_volumes_count > 0 && <span className="text-warn">孤立 {audit.orphaned_volumes_count}</span>}
