@@ -14,11 +14,13 @@ import {
   AccountSummary,
   api,
   BootVolumeInfo,
+  FleetInstance,
+  FleetOverviewResp,
   FreeTierAudit,
   HealthReport,
-  InstanceInfo,
   SecurityListInfo,
 } from './api'
+import { FleetOverviewTab } from './components/FleetOverviewTab'
 import { OverviewTab } from './components/OverviewTab'
 import { InstancesTab } from './components/InstancesTab'
 import { GrabberTab } from './components/GrabberTab'
@@ -55,12 +57,13 @@ export default function App() {
   const [theme, setTheme] = useTheme()
   const [tab, setTab] = useState<Tab>('overview')
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null)
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('ALL')
   const [healthMap, setHealthMap] = useState<Record<string, string>>({})
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
+  const [fleet, setFleet] = useState<FleetOverviewResp | null>(null)
   const [audit, setAudit] = useState<FreeTierAudit | null>(null)
-  const [instances, setInstances] = useState<InstanceInfo[]>([])
+  const [instances, setInstances] = useState<FleetInstance[]>([])
   const [secLists, setSecLists] = useState<SecurityListInfo[]>([])
   const [volumes, setVolumes] = useState<BootVolumeInfo[]>([])
   const [loading, setLoading] = useState(false)
@@ -87,8 +90,9 @@ export default function App() {
       const list = await api.listAccounts()
       setAccounts(list)
       setSelectedAccountId((prev) => {
-        if (prev && list.some((a) => a.id === prev)) return prev
-        return list[0]?.id ?? null
+        if (prev === 'ALL') return 'ALL'
+        if (list.some((a) => a.id === prev)) return prev
+        return 'ALL'
       })
     } catch (e: unknown) {
       showToast(e instanceof Error ? e.message : String(e), { isErr: true })
@@ -107,17 +111,43 @@ export default function App() {
     setVolumes([])
   }, [])
 
-  const loadAccountData = useCallback(
+  const handleHealthUpdate = useCallback((reports: HealthReport[]) => {
+    const map: Record<string, string> = {}
+    for (const r of reports) map[r.account_id] = r.status
+    setHealthMap((prev) => ({ ...prev, ...map }))
+  }, [])
+
+  const loadData = useCallback(
     async (accId: string, activeTab: Tab, silent = false) => {
       if (!silent) setLoading(true)
       try {
         if (activeTab === 'overview') {
-          setAudit(await api.audit(accId))
+          if (accId === 'ALL') {
+            const res = await api.fleetOverview()
+            setFleet(res)
+            handleHealthUpdate(res.accounts.map((a) => a.health))
+          } else {
+            setAudit(await api.audit(accId))
+          }
         } else if (activeTab === 'instances') {
-          setInstances(await api.listInstances(accId))
-        } else if (activeTab === 'network') {
+          if (accId === 'ALL') {
+            setInstances(await api.fleetInstances())
+          } else {
+            const acc = accounts.find((a) => a.id === accId)
+            const list = await api.listInstances(accId)
+            setInstances(
+              list.map((i) => ({
+                ...i,
+                account_id: accId,
+                account_name: acc?.name || '',
+                tenancy_name: acc?.tenancy_name,
+                user_email: acc?.user_email,
+              })),
+            )
+          }
+        } else if (activeTab === 'network' && accId !== 'ALL') {
           setSecLists(await api.listSecurityLists(accId))
-        } else if (activeTab === 'storage') {
+        } else if (activeTab === 'storage' && accId !== 'ALL') {
           setVolumes(await api.listBootVolumes(accId))
         }
       } catch (e: unknown) {
@@ -126,27 +156,22 @@ export default function App() {
         if (!silent) setLoading(false)
       }
     },
-    [showToast],
+    [accounts, handleHealthUpdate, showToast],
   )
 
   useEffect(() => {
-    if (selectedAccountId && ['overview', 'instances', 'network', 'storage'].includes(tab)) {
-      loadAccountData(selectedAccountId, tab)
+    if (['overview', 'instances', 'network', 'storage'].includes(tab)) {
+      loadData(selectedAccountId, tab)
     }
-  }, [selectedAccountId, tab, loadAccountData])
+  }, [selectedAccountId, tab, loadData])
 
-  const handleHealthUpdate = useCallback((reports: HealthReport[]) => {
-    const map: Record<string, string> = {}
-    for (const r of reports) map[r.account_id] = r.status
-    setHealthMap((prev) => ({ ...prev, ...map }))
-  }, [])
-
-  const activeAccount = accounts.find((a) => a.id === selectedAccountId) ?? null
+  const isFleet = selectedAccountId === 'ALL'
+  const activeAccount = isFleet ? null : accounts.find((a) => a.id === selectedAccountId) ?? null
 
   const navItems: { id: Tab; label: string; icon: typeof Activity }[] = [
-    { id: 'overview', label: '总览探活', icon: Activity },
-    { id: 'instances', label: '实例管理', icon: Server },
-    { id: 'grabber', label: '自动抢机', icon: Rocket },
+    { id: 'overview', label: isFleet ? '舰队总览' : '单号总览', icon: Activity },
+    { id: 'instances', label: isFleet ? '全局实例池' : '实例管理', icon: Server },
+    { id: 'grabber', label: '批量抢机', icon: Rocket },
     { id: 'network', label: '安全组', icon: Shield },
     { id: 'storage', label: '存储备份', icon: HardDrive },
     { id: 'settings', label: '账号通知', icon: Settings },
@@ -162,7 +187,7 @@ export default function App() {
             </span>
             <span className="srf-name">OCI Pilot</span>
             <span aria-hidden="true" className="srf-vr" />
-            <span className="srf-tag">Oracle Cloud Control Plane</span>
+            <span className="srf-tag">Oracle Cloud Fleet Control</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -192,15 +217,22 @@ export default function App() {
         <div className="srf-reveal flex flex-wrap items-end justify-between gap-4" style={{ '--i': 0 } as React.CSSProperties}>
           <div>
             <p className="srf-eyebrow">
-              {activeAccount
-                ? `${activeAccount.region}${activeAccount.user_email ? ` · ${activeAccount.user_email}` : ''}`
-                : 'Oracle Cloud Infrastructure'}
+              {isFleet
+                ? `Fleet Mode · ${accounts.length} 个甲骨文账号`
+                : activeAccount
+                  ? `${activeAccount.region}${activeAccount.user_email ? ` · ${activeAccount.user_email}` : ''}`
+                  : 'Oracle Cloud Infrastructure'}
             </p>
             <h1 className="srf-h1">
-              {activeAccount ? activeAccount.tenancy_name || activeAccount.name : '未选择甲骨文租户'}
+              {isFleet ? '全账号舰队控制台' : activeAccount?.tenancy_name || activeAccount?.name || '未选择账号'}
             </h1>
             <p className="srf-lede">
-              {activeAccount && audit ? (
+              {isFleet && fleet ? (
+                <>
+                  当前纳管 <b>{fleet.summary.total_accounts}</b> 个甲骨文账号（<b>{fleet.summary.alive_accounts}</b> 个存活），
+                  共 <b>{fleet.summary.running_instances}</b> 台运行中实例，全局剩余 <b>{fleet.summary.arm_ocpus_free}C / {fleet.summary.arm_memory_gb_free}G</b> 免费 ARM 额度可一键批量开抢。
+                </>
+              ) : activeAccount && audit ? (
                 <>
                   当前租户共有 <b>{audit.total_instances}</b> 台实例（<b>{audit.running_instances}</b> 台运行中），
                   已使用 <b>{audit.arm_ocpus_used}C / {audit.arm_memory_gb_used}G</b> ARM 免费额度与{' '}
@@ -208,7 +240,7 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  基于纯 Rust RSA-SHA256 签名引擎与 React 打造的甲骨文云全功能控制面板：支持一键抢机、换 IP、升降配、放通安全组与多账号探活。
+                  面向多账号规模设计的甲骨文云全功能控制面板：并发巡检、跨号秒搜 IP、一键批量抢机与批量放通安全组。
                 </>
               )}
             </p>
@@ -227,46 +259,89 @@ export default function App() {
           </nav>
         </div>
 
-        {tab === 'overview' && (
-          <OverviewTab
-            accountId={selectedAccountId}
-            audit={audit}
-            loadingAudit={loading}
-            onRefreshAudit={() => selectedAccountId && loadAccountData(selectedAccountId, 'overview')}
-            onHealthUpdate={handleHealthUpdate}
-            onToast={showToast}
-          />
-        )}
+        {tab === 'overview' &&
+          (isFleet ? (
+            <FleetOverviewTab
+              fleet={fleet}
+              loading={loading}
+              onRefresh={() => loadData('ALL', 'overview')}
+              onInspectAccount={(id) => {
+                handleSelectAccount(id)
+                setTab('instances')
+              }}
+              onGoGrabber={() => setTab('grabber')}
+              onToast={showToast}
+            />
+          ) : (
+            <OverviewTab
+              accountId={selectedAccountId}
+              audit={audit}
+              loadingAudit={loading}
+              onRefreshAudit={() => loadData(selectedAccountId, 'overview')}
+              onHealthUpdate={handleHealthUpdate}
+              onToast={showToast}
+            />
+          ))}
+
         {tab === 'instances' && (
           <InstancesTab
-            accountId={selectedAccountId}
+            isFleetMode={isFleet}
             instances={instances}
             loading={loading}
-            onRefresh={(silent) => selectedAccountId && loadAccountData(selectedAccountId, 'instances', silent)}
+            onRefresh={(silent) => loadData(selectedAccountId, 'instances', silent)}
             onToast={showToast}
           />
         )}
-        {tab === 'grabber' && <GrabberTab accountId={selectedAccountId} onToast={showToast} />}
-        {tab === 'network' && (
-          <NetworkTab
-            accountId={selectedAccountId}
-            securityLists={secLists}
-            loading={loading}
-            onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'network')}
-            onToast={showToast}
-          />
+
+        {tab === 'grabber' && (
+          <GrabberTab accounts={accounts} selectedAccountId={selectedAccountId} onToast={showToast} />
         )}
-        {tab === 'storage' && (
-          <StorageTab
-            accountId={selectedAccountId}
-            volumes={volumes}
-            loading={loading}
-            onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'storage')}
-            onToast={showToast}
-          />
-        )}
+
+        {tab === 'network' &&
+          (isFleet ? (
+            <div className="srf-card srf-pad text-sm space-y-2" style={{ color: 'var(--srf-ink-2)' }}>
+              <p className="font-semibold">安全组精细规则管理需指定单个账号</p>
+              <p className="text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+                如需对十几个账号<strong>一键批量放通全端口</strong>，请直接在「舰队总览」勾选目标账号后点击「批量放通全端口」；如需单号精细添加端口规则，请在顶部切换器选择具体账号。
+              </p>
+            </div>
+          ) : (
+            <NetworkTab
+              accountId={selectedAccountId}
+              securityLists={secLists}
+              loading={loading}
+              onRefresh={() => loadData(selectedAccountId, 'network')}
+              onToast={showToast}
+            />
+          ))}
+
+        {tab === 'storage' &&
+          (isFleet ? (
+            <div className="srf-card srf-pad text-sm space-y-2" style={{ color: 'var(--srf-ink-2)' }}>
+              <p className="font-semibold">引导卷扩容与快照需指定单个账号</p>
+              <p className="text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+                请在顶部切换器选择具体账号，或在「舰队总览」查看各账号存储占用与孤立卷数量后点击「进入管理」。
+              </p>
+            </div>
+          ) : (
+            <StorageTab
+              accountId={selectedAccountId}
+              volumes={volumes}
+              loading={loading}
+              onRefresh={() => loadData(selectedAccountId, 'storage')}
+              onToast={showToast}
+            />
+          ))}
+
         {tab === 'settings' && (
-          <SettingsTab accounts={accounts} onReloadAccounts={loadAccounts} onToast={showToast} />
+          <SettingsTab
+            accounts={accounts}
+            onReloadAccounts={() => {
+              loadAccounts()
+              if (selectedAccountId === 'ALL') loadData('ALL', 'overview')
+            }}
+            onToast={showToast}
+          />
         )}
       </main>
 

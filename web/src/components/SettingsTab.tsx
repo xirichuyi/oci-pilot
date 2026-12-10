@@ -36,6 +36,8 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
   const [pem, setPem] = useState('')
   const [sshPub, setSshPub] = useState('')
   const [savingAcc, setSavingAcc] = useState(false)
+  const [importMode, setImportMode] = useState<'single' | 'batch'>('single')
+  const [batchFiles, setBatchFiles] = useState<{ stem: string; ini?: string; pem?: string }[]>([])
   const [syncingId, setSyncingId] = useState<string | null>(null)
   const [removeTarget, setRemoveTarget] = useState<AccountSummary | null>(null)
 
@@ -62,6 +64,50 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       onToast(`已读取${label}：${file.name}`)
     }
     reader.readAsText(file)
+  }
+
+  const handleBatchFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return
+    const map = new Map<string, { stem: string; ini?: string; pem?: string }>()
+    for (const f of Array.from(fileList)) {
+      const content = await f.text()
+      const stem = f.name.replace(/\.(pem|key|conf|cfg|ini|txt)$/i, '')
+      const entry = map.get(stem) || { stem }
+      if (/BEGIN (RSA )?PRIVATE KEY/.test(content)) {
+        entry.pem = content
+      } else if (/tenancy\s*=/.test(content)) {
+        entry.ini = content
+      }
+      map.set(stem, entry)
+    }
+    const list = Array.from(map.values())
+    setBatchFiles(list)
+    const ready = list.filter((x) => x.ini && x.pem).length
+    onToast(`已识别 ${list.length} 组文件，其中 ${ready} 组配对完整可直接导入`)
+  }
+
+  const runBatchImport = async () => {
+    const ready = batchFiles.filter((x) => x.ini && x.pem)
+    if (ready.length === 0) return onToast('没有配对完整的配置与私钥（请确保同名 .ini/.conf 和 .pem 同时拖入）', { isErr: true })
+    setSavingAcc(true)
+    try {
+      const res = await api.batchAddAccounts(
+        ready.map((x) => ({
+          ini_config: x.ini!,
+          private_key_pem: x.pem!,
+          default_ssh_pub_key: sshPub.trim() || undefined,
+        })),
+      )
+      onToast(
+        `批量导入完成：成功 ${res.added.length} 个${res.failed.length ? `，失败 ${res.failed.length} 个` : ''}`,
+      )
+      setBatchFiles([])
+      onReloadAccounts()
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
+    } finally {
+      setSavingAcc(false)
+    }
   }
 
   const addAccount = async () => {
@@ -192,7 +238,68 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
         )}
 
         <div className="rounded-xl border p-5 space-y-4" style={{ borderColor: 'var(--srf-line)', background: 'var(--srf-well)' }}>
-          <h3 className="text-sm font-semibold">导入新甲骨文账号</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">导入甲骨文账号</h3>
+            <div role="group" className="srf-seg">
+              <button type="button" aria-pressed={importMode === 'single'} onClick={() => setImportMode('single')}>
+                单个导入
+              </button>
+              <button type="button" aria-pressed={importMode === 'batch'} onClick={() => setImportMode('batch')}>
+                多文件批量导入 (10+)
+              </button>
+            </div>
+          </div>
+
+          {importMode === 'batch' ? (
+            <div className="space-y-4">
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  handleBatchFiles(e.dataTransfer.files)
+                }}
+                className="rounded-xl border-2 border-dashed p-8 text-center"
+                style={{ borderColor: 'var(--srf-line-strong)', background: 'var(--srf-raised)' }}
+              >
+                <Upload className="mx-auto h-7 w-7 mb-2" style={{ color: 'var(--srf-accent)' }} />
+                <p className="text-sm font-medium">一次性拖入多个 OCI 配置文件和 .pem 私钥</p>
+                <p className="mt-1 text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+                  同名文件会自动配对（例如 <code>acc1.conf</code> + <code>acc1.pem</code>），导入时并发自动拉取租户名与邮箱
+                </p>
+                <label className="srf-btn srf-btn-sm mt-4 inline-flex cursor-pointer">
+                  选择多个文件
+                  <input type="file" multiple className="hidden" onChange={(e) => handleBatchFiles(e.target.files)} />
+                </label>
+              </div>
+
+              {batchFiles.length > 0 && (
+                <div className="space-y-2">
+                  {batchFiles.map((f) => {
+                    const ok = Boolean(f.ini && f.pem)
+                    return (
+                      <div
+                        key={f.stem}
+                        className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
+                        style={{ borderColor: 'var(--srf-line)', background: 'var(--srf-raised)' }}
+                      >
+                        <span className="font-mono font-medium">{f.stem}</span>
+                        <span className={`srf-badge ${ok ? 'good' : 'warn'}`}>
+                          {ok ? '✓ 配置 + 私钥已配对' : f.ini ? '缺少 .pem 私钥' : '缺少配置文件'}
+                        </span>
+                      </div>
+                    )
+                  })}
+                  <div className="flex justify-end pt-2">
+                    <button onClick={runBatchImport} disabled={savingAcc} className="srf-btn srf-btn-primary">
+                      <Plus className="h-4 w-4" />
+                      {savingAcc ? '并发导入并拉取租户信息中...' : `一键批量导入 (${batchFiles.filter((x) => x.ini && x.pem).length} 个)`}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
@@ -289,6 +396,8 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
               {savingAcc ? '正在验证并获取租户信息...' : '验证并导入账号'}
             </button>
           </div>
+          </>
+          )}
         </div>
       </section>
 

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+use tokio::task::JoinSet;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -46,8 +47,14 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
+        // Fleet (Multi-Account 10-50+ scale)
+        .route("/fleet/overview", get(fleet_overview))
+        .route("/fleet/instances", get(fleet_instances))
+        .route("/fleet/grab", post(fleet_batch_grab))
+        .route("/fleet/open-all-ports", post(fleet_batch_open_ports))
         // Accounts
         .route("/accounts", get(list_accounts).post(add_account))
+        .route("/accounts/batch", post(batch_add_accounts))
         .route("/accounts/{id}", delete(delete_account))
         .route("/accounts/{id}/sync", post(sync_account))
         // Health & Free Tier Audit
@@ -576,6 +583,386 @@ async fn test_notify(State(state): State<AppState>) -> ApiResult<Value> {
     let results =
         notify::send_notification(&cfg, "测试通知 ✅", "OCI Pilot 通知通道配置成功！").await?;
     Ok(Json(json!({ "results": results })))
+}
+
+// ============================================================
+// Fleet APIs (Concurrent multi-account operations for 10-50+)
+// ============================================================
+
+#[derive(serde::Serialize)]
+struct FleetAccountItem {
+    account: AccountSummary,
+    health: identity::HealthReport,
+    audit: Option<identity::FreeTierAudit>,
+}
+
+#[derive(serde::Serialize)]
+struct FleetSummary {
+    total_accounts: usize,
+    alive_accounts: usize,
+    total_instances: usize,
+    running_instances: usize,
+    arm_ocpus_free: f64,
+    arm_memory_gb_free: f64,
+    orphaned_volumes: usize,
+    active_grab_jobs: usize,
+}
+
+#[derive(serde::Serialize)]
+struct FleetOverviewResp {
+    summary: FleetSummary,
+    accounts: Vec<FleetAccountItem>,
+}
+
+async fn fleet_overview(State(state): State<AppState>) -> ApiResult<FleetOverviewResp> {
+    let accounts = state.config.read().await.accounts.clone();
+    let active_grab_jobs = state
+        .grabber
+        .list_jobs()
+        .await
+        .into_iter()
+        .filter(|j| j.status == "RUNNING")
+        .count();
+
+    let mut set = JoinSet::new();
+    for (idx, acc) in accounts.into_iter().enumerate() {
+        set.spawn(async move {
+            let summary = acc.redacted();
+            match OciClient::new(acc.clone()) {
+                Ok(client) => {
+                    let health = identity::health_check(&client).await;
+                    let audit = if health.status == "ALIVE" {
+                        identity::free_tier_audit(&client).await.ok()
+                    } else {
+                        None
+                    };
+                    (
+                        idx,
+                        FleetAccountItem {
+                            account: summary,
+                            health,
+                            audit,
+                        },
+                    )
+                }
+                Err(e) => (
+                    idx,
+                    FleetAccountItem {
+                        account: summary,
+                        health: identity::HealthReport {
+                            account_id: acc.id,
+                            account_name: acc.name,
+                            region: acc.region,
+                            status: "ERROR".to_string(),
+                            http_status: 0,
+                            latency_ms: 0,
+                            availability_domains: vec![],
+                            message: format!("私钥解析失败: {}", e),
+                        },
+                        audit: None,
+                    },
+                ),
+            }
+        });
+    }
+
+    let mut indexed = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(item) = res {
+            indexed.push(item);
+        }
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<FleetAccountItem> = indexed.into_iter().map(|(_, item)| item).collect();
+
+    let mut alive_accounts = 0usize;
+    let mut total_instances = 0usize;
+    let mut running_instances = 0usize;
+    let mut arm_ocpus_free = 0.0;
+    let mut arm_memory_gb_free = 0.0;
+    let mut orphaned_volumes = 0usize;
+
+    for it in &items {
+        if it.health.status == "ALIVE" {
+            alive_accounts += 1;
+        }
+        if let Some(ref a) = it.audit {
+            total_instances += a.total_instances;
+            running_instances += a.running_instances;
+            arm_ocpus_free += (a.arm_ocpus_limit - a.arm_ocpus_used).max(0.0);
+            arm_memory_gb_free += (a.arm_memory_gb_limit - a.arm_memory_gb_used).max(0.0);
+            orphaned_volumes += a.orphaned_volumes_count;
+        }
+    }
+
+    let summary = FleetSummary {
+        total_accounts: items.len(),
+        alive_accounts,
+        total_instances,
+        running_instances,
+        arm_ocpus_free,
+        arm_memory_gb_free,
+        orphaned_volumes,
+        active_grab_jobs,
+    };
+
+    Ok(Json(FleetOverviewResp {
+        summary,
+        accounts: items,
+    }))
+}
+
+#[derive(serde::Serialize)]
+struct FleetInstance {
+    account_id: String,
+    account_name: String,
+    tenancy_name: Option<String>,
+    user_email: Option<String>,
+    #[serde(flatten)]
+    instance: compute::InstanceInfo,
+}
+
+async fn fleet_instances(State(state): State<AppState>) -> ApiResult<Vec<FleetInstance>> {
+    let accounts = state.config.read().await.accounts.clone();
+    let mut set = JoinSet::new();
+    for acc in accounts {
+        set.spawn(async move {
+            let client = OciClient::new(acc.clone()).ok()?;
+            let insts = compute::list_instances_enriched(&client).await.ok()?;
+            let list: Vec<FleetInstance> = insts
+                .into_iter()
+                .map(|instance| FleetInstance {
+                    account_id: acc.id.clone(),
+                    account_name: acc.name.clone(),
+                    tenancy_name: acc.tenancy_name.clone(),
+                    user_email: acc.user_email.clone(),
+                    instance,
+                })
+                .collect();
+            Some(list)
+        });
+    }
+
+    let mut all = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(mut list)) = res {
+            all.append(&mut list);
+        }
+    }
+    all.sort_by(|a, b| {
+        a.instance
+            .region
+            .cmp(&b.instance.region)
+            .then_with(|| a.instance.display_name.cmp(&b.instance.display_name))
+    });
+    Ok(Json(all))
+}
+
+#[derive(Deserialize)]
+struct FleetBatchGrabReq {
+    account_ids: Vec<String>,
+    #[serde(default = "default_fleet_name")]
+    display_name: String,
+    #[serde(default = "default_fleet_shape")]
+    shape: String,
+    #[serde(default = "default_fleet_ocpus")]
+    ocpus: f64,
+    #[serde(default = "default_fleet_mem")]
+    memory_in_gbs: f64,
+    #[serde(default = "default_fleet_disk")]
+    boot_volume_gb: i64,
+    #[serde(default = "default_fleet_interval")]
+    interval_sec: u64,
+    #[serde(default)]
+    os_filter: Option<String>,
+    #[serde(default)]
+    ssh_public_key: Option<String>,
+    #[serde(default)]
+    cloud_init_script: Option<String>,
+}
+
+fn default_fleet_name() -> String {
+    "oci-arm-2c12g".to_string()
+}
+fn default_fleet_shape() -> String {
+    "VM.Standard.A1.Flex".to_string()
+}
+fn default_fleet_ocpus() -> f64 {
+    2.0
+}
+fn default_fleet_mem() -> f64 {
+    12.0
+}
+fn default_fleet_disk() -> i64 {
+    50
+}
+fn default_fleet_interval() -> u64 {
+    40
+}
+
+async fn fleet_batch_grab(
+    State(state): State<AppState>,
+    Json(req): Json<FleetBatchGrabReq>,
+) -> ApiResult<Value> {
+    let (accounts, notify_cfg) = {
+        let cfg = state.config.read().await;
+        let accs: Vec<AccountConfig> = cfg
+            .accounts
+            .iter()
+            .filter(|a| req.account_ids.contains(&a.id))
+            .cloned()
+            .collect();
+        (accs, cfg.notify.clone())
+    };
+
+    let mut set = JoinSet::new();
+    for acc in accounts {
+        let grabber = state.grabber.clone();
+        let notify = notify_cfg.clone();
+        let job_req = GrabRequest {
+            account_id: acc.id.clone(),
+            display_name: req.display_name.clone(),
+            shape: req.shape.clone(),
+            ocpus: req.ocpus,
+            memory_in_gbs: req.memory_in_gbs,
+            boot_volume_gb: req.boot_volume_gb,
+            interval_sec: req.interval_sec,
+            os_filter: req.os_filter.clone(),
+            image_id: None,
+            subnet_id: None,
+            ssh_public_key: req.ssh_public_key.clone(),
+            cloud_init_script: req.cloud_init_script.clone(),
+        };
+        set.spawn(async move {
+            let label = acc.tenancy_name.clone().unwrap_or_else(|| acc.name.clone());
+            match grabber.start_job(acc, notify, job_req).await {
+                Ok(v) => Ok(v),
+                Err(e) => Err((label, format!("{:#}", e))),
+            }
+        });
+    }
+
+    let mut started = Vec::new();
+    let mut failed = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(inner) = res {
+            match inner {
+                Ok(job) => started.push(job),
+                Err((acc, error)) => failed.push(json!({ "account": acc, "error": error })),
+            }
+        }
+    }
+
+    Ok(Json(json!({ "started": started, "failed": failed })))
+}
+
+#[derive(Deserialize)]
+struct FleetAccountIdsReq {
+    account_ids: Vec<String>,
+}
+
+async fn fleet_batch_open_ports(
+    State(state): State<AppState>,
+    Json(req): Json<FleetAccountIdsReq>,
+) -> ApiResult<Value> {
+    let accounts: Vec<AccountConfig> = {
+        let cfg = state.config.read().await;
+        cfg.accounts
+            .iter()
+            .filter(|a| req.account_ids.contains(&a.id))
+            .cloned()
+            .collect()
+    };
+
+    let mut set = JoinSet::new();
+    for acc in accounts {
+        set.spawn(async move {
+            let label = acc.tenancy_name.clone().unwrap_or_else(|| acc.name.clone());
+            let client = match OciClient::new(acc) {
+                Ok(c) => c,
+                Err(e) => return json!({ "account": label, "ok": false, "error": format!("{:#}", e) }),
+            };
+            let lists = match network::list_security_lists(&client).await {
+                Ok(l) => l,
+                Err(e) => return json!({ "account": label, "ok": false, "error": format!("{:#}", e) }),
+            };
+            let mut opened = 0usize;
+            for sl in lists {
+                if network::open_all_ports(&client, &sl.id).await.is_ok() {
+                    opened += 1;
+                }
+            }
+            json!({ "account": label, "ok": true, "opened_lists": opened })
+        });
+    }
+
+    let mut results = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(v) = res {
+            results.push(v);
+        }
+    }
+    Ok(Json(json!({ "results": results })))
+}
+
+#[derive(Deserialize)]
+struct BatchAddAccountsReq {
+    items: Vec<AddAccountReq>,
+}
+
+async fn batch_add_accounts(
+    State(state): State<AppState>,
+    Json(req): Json<BatchAddAccountsReq>,
+) -> ApiResult<Value> {
+    let mut set = JoinSet::new();
+    for (idx, item) in req.items.into_iter().enumerate() {
+        set.spawn(async move {
+            let provided_name = item.name.unwrap_or_default().trim().to_string();
+            let mut acc = match parse_oci_ini(
+                provided_name.clone(),
+                &item.ini_config,
+                item.private_key_pem,
+                item.default_ssh_pub_key,
+            ) {
+                Ok(a) => a,
+                Err(e) => return Err((idx, provided_name, format!("{:#}", e))),
+            };
+            let client = match OciClient::new(acc.clone()) {
+                Ok(c) => c,
+                Err(e) => return Err((idx, provided_name, format!("{:#}", e))),
+            };
+            let ident = identity::fetch_account_identity(&client).await;
+            acc.tenancy_name = ident.tenancy_name.clone();
+            acc.user_email = ident.user_email.clone();
+            if provided_name.is_empty() {
+                acc.name = ident
+                    .tenancy_name
+                    .or(ident.user_email)
+                    .unwrap_or_else(|| acc.region.clone());
+            }
+            Ok(acc)
+        });
+    }
+
+    let mut added_accounts = Vec::new();
+    let mut failed = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(inner) = res {
+            match inner {
+                Ok(acc) => added_accounts.push(acc),
+                Err((idx, name, error)) => failed.push(json!({ "index": idx, "name": name, "error": error })),
+            }
+        }
+    }
+
+    let summaries: Vec<AccountSummary> = added_accounts.iter().map(AccountConfig::redacted).collect();
+    if !added_accounts.is_empty() {
+        let mut cfg = state.config.write().await;
+        cfg.accounts.extend(added_accounts);
+        save_config(&state.config_path, &cfg)?;
+    }
+
+    Ok(Json(json!({ "added": summaries, "failed": failed })))
 }
 
 pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {

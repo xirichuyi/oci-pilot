@@ -100,6 +100,35 @@ export interface NotifyConfig {
   webhook_url: string
 }
 
+export interface FleetAccountItem {
+  account: AccountSummary
+  health: HealthReport
+  audit?: FreeTierAudit | null
+}
+
+export interface FleetSummary {
+  total_accounts: number
+  alive_accounts: number
+  total_instances: number
+  running_instances: number
+  arm_ocpus_free: number
+  arm_memory_gb_free: number
+  orphaned_volumes: number
+  active_grab_jobs: number
+}
+
+export interface FleetOverviewResp {
+  summary: FleetSummary
+  accounts: FleetAccountItem[]
+}
+
+export interface FleetInstance extends InstanceInfo {
+  account_id: string
+  account_name: string
+  tenancy_name?: string | null
+  user_email?: string | null
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -195,4 +224,35 @@ export const api = {
   updateNotify: (cfg: NotifyConfig) =>
     req<NotifyConfig>('/notify', { method: 'PUT', body: JSON.stringify(cfg) }),
   testNotify: () => req<{ results: string[] }>('/notify/test', { method: 'POST' }),
+
+  fleetOverview: () => req<FleetOverviewResp>('/fleet/overview'),
+  fleetInstances: () => req<FleetInstance[]>('/fleet/instances'),
+  fleetBatchGrab: (payload: {
+    account_ids: string[]
+    display_name: string
+    shape: string
+    ocpus: number
+    memory_in_gbs: number
+    boot_volume_gb: number
+    interval_sec: number
+    os_filter?: string
+    ssh_public_key?: string
+    cloud_init_script?: string
+  }) =>
+    req<{ started: GrabJobView[]; failed: { account: string; error: string }[] }>('/fleet/grab', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  fleetBatchOpenPorts: (account_ids: string[]) =>
+    req<{ results: { account: string; ok: boolean; opened_lists?: number; error?: string }[] }>(
+      '/fleet/open-all-ports',
+      { method: 'POST', body: JSON.stringify({ account_ids }) },
+    ),
+  batchAddAccounts: (
+    items: { name?: string; ini_config: string; private_key_pem: string; default_ssh_pub_key?: string }[],
+  ) =>
+    req<{ added: AccountSummary[]; failed: { index: number; name: string; error: string }[] }>(
+      '/accounts/batch',
+      { method: 'POST', body: JSON.stringify({ items }) },
+    ),
 }
