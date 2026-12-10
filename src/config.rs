@@ -79,6 +79,10 @@ pub struct AppConfig {
     pub accounts: Vec<AccountConfig>,
     #[serde(default)]
     pub notify: NotifyConfig,
+    #[serde(default)]
+    pub monitor_interval_min: u64,
+    #[serde(default)]
+    pub panel_password: String,
 }
 
 pub fn default_config_path() -> PathBuf {

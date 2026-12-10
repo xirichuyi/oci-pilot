@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Bell, CheckCircle2, KeyRound, Mail, Plus, RefreshCw, Send, Trash2, Upload } from 'lucide-react'
-import { AccountSummary, api, NotifyConfig } from '../api'
+import { Bell, CheckCircle2, KeyRound, Lock, Mail, Plus, RefreshCw, Send, ShieldAlert, Trash2, Upload } from 'lucide-react'
+import { AccountSummary, api, ApiKeyInfo, NotifyConfig, setPilotToken } from '../api'
 import { Modal } from './ui/Primitives'
 
 interface ToastOpts {
@@ -41,6 +41,12 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
   const [syncingId, setSyncingId] = useState<string | null>(null)
   const [removeTarget, setRemoveTarget] = useState<AccountSummary | null>(null)
 
+  // API Keys Audit Modal
+  const [auditAccount, setAuditAccount] = useState<AccountSummary | null>(null)
+  const [apiKeys, setApiKeys] = useState<ApiKeyInfo[]>([])
+  const [loadingKeys, setLoadingKeys] = useState(false)
+
+  // Notify & System Settings
   const [notify, setNotify] = useState<NotifyConfig>({
     telegram_bot_token: '',
     telegram_chat_id: '',
@@ -48,8 +54,20 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
   })
   const [savingNotify, setSavingNotify] = useState(false)
 
+  const [monitorInterval, setMonitorInterval] = useState(0)
+  const [hasPanelPw, setHasPanelPw] = useState(false)
+  const [newPanelPw, setNewPanelPw] = useState('')
+  const [savingSys, setSavingSys] = useState(false)
+
   useEffect(() => {
     api.getNotify().then(setNotify).catch(() => {})
+    api
+      .getSystemSettings()
+      .then((s) => {
+        setMonitorInterval(s.monitor_interval_min)
+        setHasPanelPw(s.has_panel_password)
+      })
+      .catch(() => {})
   }, [])
 
   const parsed = useMemo(() => previewIni(iniConfig), [iniConfig])
@@ -73,11 +91,8 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       const content = await f.text()
       const stem = f.name.replace(/\.(pem|key|conf|cfg|ini|txt)$/i, '')
       const entry = map.get(stem) || { stem }
-      if (/BEGIN (RSA )?PRIVATE KEY/.test(content)) {
-        entry.pem = content
-      } else if (/tenancy\s*=/.test(content)) {
-        entry.ini = content
-      }
+      if (/BEGIN (RSA )?PRIVATE KEY/.test(content)) entry.pem = content
+      else if (/tenancy\s*=/.test(content)) entry.ini = content
       map.set(stem, entry)
     }
     const list = Array.from(map.values())
@@ -88,7 +103,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
 
   const runBatchImport = async () => {
     const ready = batchFiles.filter((x) => x.ini && x.pem)
-    if (ready.length === 0) return onToast('没有配对完整的配置与私钥（请确保同名 .ini/.conf 和 .pem 同时拖入）', { isErr: true })
+    if (ready.length === 0) return onToast('没有配对完整的配置与私钥', { isErr: true })
     setSavingAcc(true)
     try {
       const res = await api.batchAddAccounts(
@@ -98,9 +113,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
           default_ssh_pub_key: sshPub.trim() || undefined,
         })),
       )
-      onToast(
-        `批量导入完成：成功 ${res.added.length} 个${res.failed.length ? `，失败 ${res.failed.length} 个` : ''}`,
-      )
+      onToast(`批量导入完成：成功 ${res.added.length} 个${res.failed.length ? `，失败 ${res.failed.length} 个` : ''}`)
       setBatchFiles([])
       onReloadAccounts()
     } catch (e: unknown) {
@@ -134,6 +147,30 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setSavingAcc(false)
+    }
+  }
+
+  const openApiKeyAudit = async (acc: AccountSummary) => {
+    setAuditAccount(acc)
+    setApiKeys([])
+    setLoadingKeys(true)
+    try {
+      setApiKeys(await api.listApiKeys(acc.id))
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
+    } finally {
+      setLoadingKeys(false)
+    }
+  }
+
+  const removeApiKey = async (fp: string) => {
+    if (!auditAccount) return
+    try {
+      await api.deleteApiKey(auditAccount.id, fp)
+      onToast(`已删除旧 API Key (${fp.slice(0, 17)}...)`)
+      setApiKeys((prev) => prev.filter((k) => k.fingerprint !== fp))
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     }
   }
 
@@ -183,14 +220,35 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
     }
   }
 
+  const saveSystemSettings = async (clearPassword = false) => {
+    setSavingSys(true)
+    try {
+      const pwPayload = clearPassword ? '' : newPanelPw.trim() ? newPanelPw.trim() : undefined
+      const res = await api.updateSystemSettings({
+        monitor_interval_min: monitorInterval,
+        panel_password: pwPayload,
+      })
+      if (pwPayload !== undefined) {
+        setPilotToken(pwPayload)
+        setNewPanelPw('')
+      }
+      setHasPanelPw(res.has_panel_password)
+      onToast('系统定时巡检与安全锁设置已保存')
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
+    } finally {
+      setSavingSys(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <section className="srf-card srf-pad srf-reveal space-y-5" style={{ '--i': 1 } as React.CSSProperties}>
         <header className="srf-chead">
           <div>
-            <h2 className="srf-ctitle">多账号管理</h2>
+            <h2 className="srf-ctitle">多账号管理与密钥审计</h2>
             <p className="srf-csub">
-              支持直接拖拽上传 <code>.pem</code> 私钥与配置文件，导入时自动通过 OCI Identity API 拉取租户名与邮箱
+              支持单号或 10+ 账号批量导入，自动拉取租户名与邮箱；点击「密钥审计」可一键清理原号主残留的旧 API Key
             </p>
           </div>
         </header>
@@ -219,7 +277,14 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
                     指纹: {a.fingerprint}
                   </p>
                 </div>
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    title="审计并清理云端旧 API Key"
+                    onClick={() => openApiKeyAudit(a)}
+                    className="srf-btn srf-btn-sm"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" /> 密钥审计
+                  </button>
                   <button
                     title="重新同步租户名与邮箱"
                     disabled={syncingId === a.id}
@@ -300,150 +365,199 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
             </div>
           ) : (
             <>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                自定义备注名（可选，留空自动获取租户名）
-              </label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="留空自动使用 OCI 租户名"
-                className="srf-input mt-1"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                默认 SSH 公钥（可选，抢机时自动注入）
-              </label>
-              <input
-                value={sshPub}
-                onChange={(e) => setSshPub(e.target.value)}
-                placeholder="ssh-ed25519 AAAA..."
-                className="srf-input mt-1 font-mono text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault()
-                readFileInto(e.dataTransfer.files[0], setIniConfig, '配置文件')
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                  OCI 配置文件（支持粘贴或拖拽上传）
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-1 text-xs hover:underline" style={{ color: 'var(--srf-accent)' }}>
-                  <Upload className="h-3 w-3" /> 选择文件
-                  <input type="file" className="hidden" onChange={(e) => readFileInto(e.target.files?.[0], setIniConfig, '配置文件')} />
-                </label>
-              </div>
-              <textarea
-                rows={6}
-                value={iniConfig}
-                onChange={(e) => setIniConfig(e.target.value)}
-                placeholder={'[DEFAULT]\nuser=ocid1.user...\nfingerprint=...\ntenancy=ocid1.tenancy...\nregion=eu-frankfurt-1'}
-                className="srf-textarea mt-1 font-mono text-xs"
-              />
-              {iniConfig.trim() && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                  <span style={{ color: iniValid ? 'var(--srf-good)' : 'var(--srf-warn)' }} className="inline-flex items-center gap-1">
-                    {iniValid && <CheckCircle2 className="h-3 w-3" />}
-                    {iniValid ? `已识别区域 ${parsed.region}` : '缺少 user / fingerprint / tenancy / region 字段'}
-                  </span>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>自定义备注名（留空自动获取租户名）</label>
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="留空自动使用 OCI 租户名" className="srf-input mt-1" />
                 </div>
-              )}
-            </div>
-
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault()
-                readFileInto(e.dataTransfer.files[0], setPem, '私钥文件')
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                  API 私钥 PEM（支持粘贴或拖拽 .pem）
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-1 text-xs hover:underline" style={{ color: 'var(--srf-accent)' }}>
-                  <Upload className="h-3 w-3" /> 选择 .pem
-                  <input type="file" accept=".pem,.key" className="hidden" onChange={(e) => readFileInto(e.target.files?.[0], setPem, '私钥文件')} />
-                </label>
-              </div>
-              <textarea
-                rows={6}
-                value={pem}
-                onChange={(e) => setPem(e.target.value)}
-                placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'}
-                className="srf-textarea mt-1 font-mono text-xs"
-              />
-              {pem.trim() && (
-                <div className="mt-1.5 text-[11px]" style={{ color: pemValid ? 'var(--srf-good)' : 'var(--srf-bad)' }}>
-                  {pemValid ? '✓ 检测到有效的 PEM 私钥头部' : '未检测到 BEGIN PRIVATE KEY 头部'}
+                <div>
+                  <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>默认 SSH 公钥（可选）</label>
+                  <input value={sshPub} onChange={(e) => setSshPub(e.target.value)} placeholder="ssh-ed25519 AAAA..." className="srf-input mt-1 font-mono text-xs" />
                 </div>
-              )}
-            </div>
-          </div>
+              </div>
 
-          <div className="flex justify-end">
-            <button onClick={addAccount} disabled={savingAcc || !iniValid || !pemValid} className="srf-btn srf-btn-primary">
-              <Plus className="h-4 w-4" />
-              {savingAcc ? '正在验证并获取租户信息...' : '验证并导入账号'}
-            </button>
-          </div>
-          </>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    readFileInto(e.dataTransfer.files[0], setIniConfig, '配置文件')
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>OCI 配置文件</label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-xs hover:underline" style={{ color: 'var(--srf-accent)' }}>
+                      <Upload className="h-3 w-3" /> 选择文件
+                      <input type="file" className="hidden" onChange={(e) => readFileInto(e.target.files?.[0], setIniConfig, '配置文件')} />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={iniConfig}
+                    onChange={(e) => setIniConfig(e.target.value)}
+                    placeholder={'[DEFAULT]\nuser=ocid1.user...\nfingerprint=...\ntenancy=ocid1.tenancy...\nregion=eu-frankfurt-1'}
+                    className="srf-textarea mt-1 font-mono text-xs"
+                  />
+                  {iniConfig.trim() && (
+                    <div className="mt-1.5 text-[11px]" style={{ color: iniValid ? 'var(--srf-good)' : 'var(--srf-warn)' }}>
+                      {iniValid ? <span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> 已识别区域 {parsed.region}</span> : '缺少必填字段'}
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    readFileInto(e.dataTransfer.files[0], setPem, '私钥文件')
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>API 私钥 PEM</label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-xs hover:underline" style={{ color: 'var(--srf-accent)' }}>
+                      <Upload className="h-3 w-3" /> 选择 .pem
+                      <input type="file" accept=".pem,.key" className="hidden" onChange={(e) => readFileInto(e.target.files?.[0], setPem, '私钥文件')} />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={pem}
+                    onChange={(e) => setPem(e.target.value)}
+                    placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'}
+                    className="srf-textarea mt-1 font-mono text-xs"
+                  />
+                  {pem.trim() && (
+                    <div className="mt-1.5 text-[11px]" style={{ color: pemValid ? 'var(--srf-good)' : 'var(--srf-bad)' }}>
+                      {pemValid ? '✓ 检测到有效的 PEM 私钥头部' : '未检测到 BEGIN PRIVATE KEY 头部'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button onClick={addAccount} disabled={savingAcc || !iniValid || !pemValid} className="srf-btn srf-btn-primary">
+                  <Plus className="h-4 w-4" />
+                  {savingAcc ? '正在验证并获取租户信息...' : '验证并导入账号'}
+                </button>
+              </div>
+            </>
           )}
         </div>
       </section>
 
-      <section className="srf-card srf-pad srf-reveal space-y-4" style={{ '--i': 2 } as React.CSSProperties}>
-        <div className="flex items-center gap-2">
-          <Bell className="h-5 w-5" style={{ color: 'var(--srf-accent)' }} />
-          <h3 className="srf-ctitle">Telegram / Webhook 通知推送</h3>
-        </div>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div>
-            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Telegram Bot Token</label>
-            <input
-              value={notify.telegram_bot_token}
-              onChange={(e) => setNotify({ ...notify, telegram_bot_token: e.target.value })}
-              placeholder="123456:ABC-DEF..."
-              className="srf-input mt-1"
-            />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section className="srf-card srf-pad srf-reveal space-y-4" style={{ '--i': 2 } as React.CSSProperties}>
+          <div className="flex items-center gap-2">
+            <Bell className="h-5 w-5" style={{ color: 'var(--srf-accent)' }} />
+            <h3 className="srf-ctitle">Telegram / Webhook 通知</h3>
           </div>
-          <div>
-            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Telegram Chat ID</label>
-            <input
-              value={notify.telegram_chat_id}
-              onChange={(e) => setNotify({ ...notify, telegram_chat_id: e.target.value })}
-              placeholder="123456789"
-              className="srf-input mt-1"
-            />
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Telegram Bot Token</label>
+              <input value={notify.telegram_bot_token} onChange={(e) => setNotify({ ...notify, telegram_bot_token: e.target.value })} placeholder="123456:ABC-DEF..." className="srf-input mt-1" />
+            </div>
+            <div>
+              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Telegram Chat ID</label>
+              <input value={notify.telegram_chat_id} onChange={(e) => setNotify({ ...notify, telegram_chat_id: e.target.value })} placeholder="123456789" className="srf-input mt-1" />
+            </div>
+            <div>
+              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Webhook URL（可选）</label>
+              <input value={notify.webhook_url} onChange={(e) => setNotify({ ...notify, webhook_url: e.target.value })} placeholder="https://..." className="srf-input mt-1" />
+            </div>
           </div>
-          <div>
-            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Webhook URL（可选）</label>
-            <input
-              value={notify.webhook_url}
-              onChange={(e) => setNotify({ ...notify, webhook_url: e.target.value })}
-              placeholder="https://..."
-              className="srf-input mt-1"
-            />
+          <div className="flex justify-end gap-2">
+            <button onClick={testNotify} className="srf-btn srf-btn-sm">
+              <Send className="h-3.5 w-3.5" /> 测试推送
+            </button>
+            <button onClick={saveNotify} disabled={savingNotify} className="srf-btn srf-btn-primary srf-btn-sm">
+              保存通知
+            </button>
           </div>
-        </div>
-        <div className="flex justify-end gap-2">
-          <button onClick={testNotify} className="srf-btn">
-            <Send className="h-4 w-4" /> 发送测试消息
-          </button>
-          <button onClick={saveNotify} disabled={savingNotify} className="srf-btn srf-btn-primary">
-            保存通知设置
-          </button>
-        </div>
-      </section>
+        </section>
+
+        <section className="srf-card srf-pad srf-reveal space-y-4" style={{ '--i': 3 } as React.CSSProperties}>
+          <div className="flex items-center gap-2">
+            <Lock className="h-5 w-5" style={{ color: 'var(--srf-accent)' }} />
+            <h3 className="srf-ctitle">定时巡检与面板密码锁</h3>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
+                后台全舰队定时探活（掉线/封号自动发 Telegram 告警）
+              </label>
+              <select
+                value={monitorInterval}
+                onChange={(e) => setMonitorInterval(Number(e.target.value))}
+                className="srf-select mt-1"
+              >
+                <option value={0}>关闭定时巡检</option>
+                <option value={15}>每 15 分钟自动巡检一次</option>
+                <option value={30}>每 30 分钟自动巡检一次</option>
+                <option value={60}>每 60 分钟自动巡检一次</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
+                面板访问密码（当前：{hasPanelPw ? '🔒 已开启密码保护' : '🔓 未设密码'}）
+              </label>
+              <input
+                type="password"
+                value={newPanelPw}
+                onChange={(e) => setNewPanelPw(e.target.value)}
+                placeholder={hasPanelPw ? '输入新密码以修改，留空则保持不变' : '设置访问密码以保护公网暴露的面板'}
+                className="srf-input mt-1"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            {hasPanelPw && (
+              <button onClick={() => saveSystemSettings(true)} disabled={savingSys} className="srf-btn srf-btn-danger srf-btn-sm">
+                清除密码锁
+              </button>
+            )}
+            <button onClick={() => saveSystemSettings(false)} disabled={savingSys} className="srf-btn srf-btn-primary srf-btn-sm">
+              保存系统设置
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <Modal
+        open={Boolean(auditAccount)}
+        title={`云端 API Key 审计：${auditAccount?.tenancy_name || auditAccount?.name || ''}`}
+        subtitle="列出该甲骨文用户下所有已绑定的 API 密钥，可直接删除原号主残留或多余的旧密钥"
+        onClose={() => setAuditAccount(null)}
+        footer={<button onClick={() => setAuditAccount(null)} className="srf-btn">关闭</button>}
+      >
+        {loadingKeys ? (
+          <p className="text-sm" style={{ color: 'var(--srf-ink-3)' }}>正在拉取云端 API Key 列表...</p>
+        ) : (
+          <div className="space-y-2.5">
+            {apiKeys.map((k) => (
+              <div
+                key={k.fingerprint}
+                className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5"
+                style={{ borderColor: 'var(--srf-line)', background: 'var(--srf-well)' }}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <code className="truncate font-mono text-xs">{k.fingerprint}</code>
+                    {k.is_current && <span className="srf-badge good">当前使用</span>}
+                  </div>
+                  <div className="text-[11px]" style={{ color: 'var(--srf-ink-3)' }}>
+                    创建于 {k.time_created.slice(0, 19).replace('T', ' ')}
+                  </div>
+                </div>
+                {!k.is_current && (
+                  <button onClick={() => removeApiKey(k.fingerprint)} className="srf-btn srf-btn-danger srf-btn-sm">
+                    删除
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={Boolean(removeTarget)}

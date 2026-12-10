@@ -4,13 +4,15 @@ use crate::config::{
 use crate::grabber::{GrabRequest, GrabberManager};
 use crate::notify;
 use crate::oci::{OciClient, compute, identity, network, storage};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -46,17 +48,23 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
 pub fn build_router(state: AppState) -> Router {
+    let public_auth = Router::new()
+        .route("/auth/status", get(auth_status))
+        .route("/auth/login", post(auth_login));
+
     let api = Router::new()
         // Fleet (Multi-Account 10-50+ scale)
         .route("/fleet/overview", get(fleet_overview))
         .route("/fleet/instances", get(fleet_instances))
         .route("/fleet/grab", post(fleet_batch_grab))
         .route("/fleet/open-all-ports", post(fleet_batch_open_ports))
-        // Accounts
+        // Accounts & API Keys
         .route("/accounts", get(list_accounts).post(add_account))
         .route("/accounts/batch", post(batch_add_accounts))
         .route("/accounts/{id}", delete(delete_account))
         .route("/accounts/{id}/sync", post(sync_account))
+        .route("/accounts/{id}/api-keys", get(list_api_keys))
+        .route("/accounts/{id}/api-keys/{fp}", delete(delete_api_key))
         // Health & Free Tier Audit
         .route("/health", get(health_all))
         .route("/accounts/{id}/health", get(health_one))
@@ -75,6 +83,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/accounts/{id}/instances/{inst_id}/change-ip",
             post(change_ip),
+        )
+        .route(
+            "/accounts/{id}/instances/{inst_id}/enable-ipv6",
+            post(enable_ipv6),
+        )
+        .route(
+            "/accounts/{id}/instances/{inst_id}/reinstall",
+            post(reinstall_os),
         )
         .route(
             "/accounts/{id}/instances/{inst_id}/console",
@@ -114,16 +130,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/grabber/jobs", get(list_grab_jobs).post(start_grab_job))
         .route("/grabber/jobs/{job_id}/stop", post(stop_grab_job))
         .route("/grabber/jobs/{job_id}", delete(delete_grab_job))
-        // Notifications
+        // Notifications & System Settings
         .route("/notify", get(get_notify).put(update_notify))
-        .route("/notify/test", post(test_notify));
+        .route("/notify/test", post(test_notify))
+        .route("/settings/system", get(get_system_settings).put(update_system_settings))
+        .layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
     let web_dist = PathBuf::from("web/dist");
     let spa = ServeDir::new(&web_dist)
         .not_found_service(ServeFile::new(web_dist.join("index.html")));
 
     Router::new()
-        .nest("/api", api)
+        .nest("/api", public_auth.merge(api))
         .fallback_service(spa)
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -973,10 +991,182 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
         config: Arc::new(RwLock::new(cfg)),
         grabber: GrabberManager::default(),
     };
+    spawn_health_monitor(state.clone());
     let app = build_router(state);
     let addr = format!("{}:{}", host, port);
     tracing::info!("OCI Pilot Web + API listening on http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn effective_password(state: &AppState) -> String {
+    if let Ok(env_pw) = std::env::var("OCI_PILOT_PASSWORD") {
+        if !env_pw.trim().is_empty() {
+            return env_pw.trim().to_string();
+        }
+    }
+    state.config.read().await.panel_password.trim().to_string()
+}
+
+async fn auth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let pw = effective_password(&state).await;
+    if pw.is_empty() {
+        return next.run(req).await;
+    }
+    let token = req
+        .headers()
+        .get("x-pilot-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if token == pw {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: invalid or missing panel password" })),
+        )
+            .into_response()
+    }
+}
+
+async fn auth_status(State(state): State<AppState>) -> ApiResult<Value> {
+    let pw = effective_password(&state).await;
+    Ok(Json(json!({ "locked": !pw.is_empty() })))
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    password: String,
+}
+
+async fn auth_login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> Response {
+    let pw = effective_password(&state).await;
+    if pw.is_empty() || req.password == pw {
+        (StatusCode::OK, Json(json!({ "ok": true, "token": pw }))).into_response()
+    } else {
+        (StatusCode::UNAUTHORIZED, Json(json!({ "error": "密码错误" }))).into_response()
+    }
+}
+
+async fn get_system_settings(State(state): State<AppState>) -> ApiResult<Value> {
+    let cfg = state.config.read().await;
+    Ok(Json(json!({
+        "monitor_interval_min": cfg.monitor_interval_min,
+        "has_panel_password": !cfg.panel_password.trim().is_empty()
+    })))
+}
+
+#[derive(Deserialize)]
+struct UpdateSystemSettingsReq {
+    monitor_interval_min: u64,
+    panel_password: Option<String>,
+}
+
+async fn update_system_settings(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateSystemSettingsReq>,
+) -> ApiResult<Value> {
+    let mut cfg = state.config.write().await;
+    cfg.monitor_interval_min = req.monitor_interval_min;
+    if let Some(pw) = req.panel_password {
+        cfg.panel_password = pw.trim().to_string();
+    }
+    save_config(&state.config_path, &cfg)?;
+    Ok(Json(json!({
+        "monitor_interval_min": cfg.monitor_interval_min,
+        "has_panel_password": !cfg.panel_password.trim().is_empty()
+    })))
+}
+
+async fn list_api_keys(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<identity::ApiKeyInfo>> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(identity::list_api_keys(&client).await?))
+}
+
+async fn delete_api_key(
+    State(state): State<AppState>,
+    Path((id, fp)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(identity::delete_api_key(&client, &fp).await?))
+}
+
+async fn enable_ipv6(
+    State(state): State<AppState>,
+    Path((id, inst_id)): Path<(String, String)>,
+) -> ApiResult<Value> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(network::enable_ipv6_for_instance(&client, &inst_id).await?))
+}
+
+#[derive(Deserialize)]
+struct ReinstallReq {
+    image_id: String,
+    boot_volume_gb: Option<i64>,
+}
+
+async fn reinstall_os(
+    State(state): State<AppState>,
+    Path((id, inst_id)): Path<(String, String)>,
+    Json(req): Json<ReinstallReq>,
+) -> ApiResult<Value> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(
+        compute::reinstall_instance_os(client, inst_id, req.image_id, req.boot_volume_gb.unwrap_or(50))
+            .await?,
+    ))
+}
+
+fn spawn_health_monitor(state: AppState) {
+    tokio::spawn(async move {
+        let mut last_status: HashMap<String, String> = HashMap::new();
+        let mut elapsed_min: u64 = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let (interval_min, accounts, notify_cfg) = {
+                let cfg = state.config.read().await;
+                (cfg.monitor_interval_min, cfg.accounts.clone(), cfg.notify.clone())
+            };
+            if interval_min == 0 || accounts.is_empty() {
+                elapsed_min = 0;
+                continue;
+            }
+            elapsed_min += 1;
+            if elapsed_min < interval_min {
+                continue;
+            }
+            elapsed_min = 0;
+
+            let mut alerts = Vec::new();
+            for acc in accounts {
+                if let Ok(client) = OciClient::new(acc.clone()) {
+                    let report = identity::health_check(&client).await;
+                    let prev = last_status.insert(acc.id.clone(), report.status.clone());
+                    if report.status != "ALIVE" && prev.as_deref() != Some(report.status.as_str()) {
+                        let label = acc.tenancy_name.unwrap_or(acc.name);
+                        alerts.push(format!(
+                            "• {} ({}): {} — {}",
+                            label, acc.region, report.status, report.message
+                        ));
+                    }
+                }
+            }
+            if !alerts.is_empty() {
+                let _ = notify::send_notification(
+                    &notify_cfg,
+                    "账号巡检异常告警 ⚠️",
+                    &alerts.join("\n"),
+                )
+                .await;
+            }
+        }
+    });
 }

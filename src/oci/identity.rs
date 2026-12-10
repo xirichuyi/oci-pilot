@@ -65,6 +65,58 @@ pub async fn fetch_account_identity(client: &OciClient) -> AccountIdentity {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiKeyInfo {
+    pub key_id: String,
+    pub fingerprint: String,
+    pub time_created: String,
+    pub lifecycle_state: String,
+    pub is_current: bool,
+}
+
+pub async fn list_api_keys(client: &OciClient) -> Result<Vec<ApiKeyInfo>> {
+    let path = format!("/20160918/users/{}/apiKeys", client.account.user);
+    let val = client.get(&client.identity_host(), &path).await?;
+    let cur_fp = client.account.fingerprint.to_ascii_lowercase();
+    let keys = val
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|k| {
+            let fp = k
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            ApiKeyInfo {
+                is_current: fp.to_ascii_lowercase() == cur_fp,
+                key_id: k.get("keyId").and_then(Value::as_str).unwrap_or("").to_string(),
+                fingerprint: fp,
+                time_created: k
+                    .get("timeCreated")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                lifecycle_state: k
+                    .get("lifecycleState")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            }
+        })
+        .collect();
+    Ok(keys)
+}
+
+pub async fn delete_api_key(client: &OciClient, fingerprint: &str) -> Result<Value> {
+    let path = format!(
+        "/20160918/users/{}/apiKeys/{}",
+        client.account.user, fingerprint
+    );
+    client.delete(&client.identity_host(), &path).await
+}
+
 pub async fn list_availability_domains(client: &OciClient) -> Result<Vec<String>> {
     let path = format!(
         "/20160918/availabilityDomains?compartmentId={}",

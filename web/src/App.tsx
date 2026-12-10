@@ -3,6 +3,7 @@ import {
   Activity,
   Cloud,
   HardDrive,
+  Lock,
   Moon,
   Rocket,
   Server,
@@ -17,8 +18,10 @@ import {
   FleetInstance,
   FleetOverviewResp,
   FreeTierAudit,
+  getPilotToken,
   HealthReport,
   SecurityListInfo,
+  setPilotToken,
 } from './api'
 import { FleetOverviewTab } from './components/FleetOverviewTab'
 import { OverviewTab } from './components/OverviewTab'
@@ -67,6 +70,35 @@ export default function App() {
   const [secLists, setSecLists] = useState<SecurityListInfo[]>([])
   const [volumes, setVolumes] = useState<BootVolumeInfo[]>([])
   const [loading, setLoading] = useState(false)
+  const [locked, setLocked] = useState(false)
+  const [loginPw, setLoginPw] = useState('')
+  const [loginErr, setLoginErr] = useState('')
+
+  useEffect(() => {
+    const onAuthReq = () => setLocked(true)
+    window.addEventListener('oci-auth-required', onAuthReq)
+    api
+      .authStatus()
+      .then((s) => {
+        if (s.locked && !getPilotToken()) setLocked(true)
+      })
+      .catch(() => {})
+    return () => window.removeEventListener('oci-auth-required', onAuthReq)
+  }, [])
+
+  const submitLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setLoginErr('')
+    try {
+      const res = await api.authLogin(loginPw)
+      setPilotToken(res.token)
+      setLocked(false)
+      setLoginPw('')
+      loadAccounts()
+    } catch (err: unknown) {
+      setLoginErr(err instanceof Error ? err.message : '密码错误')
+    }
+  }
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id))
@@ -176,6 +208,40 @@ export default function App() {
     { id: 'storage', label: '存储备份', icon: HardDrive },
     { id: 'settings', label: '账号通知', icon: Settings },
   ]
+
+  if (locked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-4">
+        <form onSubmit={submitLogin} className="srf-card srf-pad srf-reveal w-full max-w-sm space-y-4">
+          <div className="flex items-center gap-2.5">
+            <span className="srf-logo">
+              <Lock className="h-4 w-4" />
+            </span>
+            <div>
+              <h1 className="srf-ctitle">OCI Pilot 已锁定</h1>
+              <p className="srf-csub">请输入面板访问密码解锁</p>
+            </div>
+          </div>
+          <input
+            type="password"
+            autoFocus
+            value={loginPw}
+            onChange={(e) => setLoginPw(e.target.value)}
+            placeholder="输入访问密码..."
+            className="srf-input"
+          />
+          {loginErr && (
+            <p className="text-xs" style={{ color: 'var(--srf-bad)' }}>
+              {loginErr}
+            </p>
+          )}
+          <button type="submit" className="srf-btn srf-btn-primary w-full">
+            解锁进入控制台
+          </button>
+        </form>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-screen">

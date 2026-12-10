@@ -49,7 +49,23 @@ export interface InstanceInfo {
   time_created: string
   public_ip?: string | null
   private_ip?: string | null
+  ipv6?: string | null
   vnic_id?: string | null
+}
+
+export interface ApiKeyInfo {
+  key_id: string
+  fingerprint: string
+  time_created: string
+  lifecycle_state: string
+  is_current: boolean
+}
+
+export interface ImageInfo {
+  id: string
+  display_name: string
+  operating_system: string
+  operating_system_version: string
 }
 
 export interface SecurityListInfo {
@@ -129,12 +145,35 @@ export interface FleetInstance extends InstanceInfo {
   user_email?: string | null
 }
 
+export function getPilotToken(): string {
+  try {
+    return localStorage.getItem('oci-pilot-token') || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setPilotToken(token: string) {
+  try {
+    if (token) localStorage.setItem('oci-pilot-token', token)
+    else localStorage.removeItem('oci-pilot-token')
+  } catch {}
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getPilotToken()
   const res = await fetch(`/api${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'X-Pilot-Token': token } : {}),
+      ...(init?.headers || {}),
+    },
     ...init,
   })
   const data = await res.json().catch(() => ({}))
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    window.dispatchEvent(new CustomEvent('oci-auth-required'))
+  }
   if (!res.ok) {
     throw new Error(data?.error || `HTTP ${res.status}`)
   }
@@ -168,8 +207,40 @@ export const api = {
       body: JSON.stringify({ ocpus, memory_in_gbs }),
     }),
   changeIp: (id: string, instId: string) =>
-    req<{ old_ip?: string; new_ip: string }>(`/accounts/${id}/instances/${instId}/change-ip`, {
+    req<{ old_ip?: string; new_ip: string; tcp_reachable: boolean; tcp_latency_ms?: number | null }>(
+      `/accounts/${id}/instances/${instId}/change-ip`,
+      { method: 'POST' },
+    ),
+  enableIpv6: (id: string, instId: string) =>
+    req<{ ipv6: string; alreadyEnabled: boolean }>(`/accounts/${id}/instances/${instId}/enable-ipv6`, {
       method: 'POST',
+    }),
+  listImages: (id: string, shape: string) =>
+    req<ImageInfo[]>(`/accounts/${id}/images?shape=${encodeURIComponent(shape)}`),
+  reinstallOs: (id: string, instId: string, image_id: string, boot_volume_gb = 50) =>
+    req<{ status: string; message: string }>(`/accounts/${id}/instances/${instId}/reinstall`, {
+      method: 'POST',
+      body: JSON.stringify({ image_id, boot_volume_gb }),
+    }),
+  createConsole: (id: string, instId: string, ssh_public_key: string) =>
+    req<{ connectionString?: string; vncConnectionString?: string }>(
+      `/accounts/${id}/instances/${instId}/console`,
+      { method: 'POST', body: JSON.stringify({ ssh_public_key }) },
+    ),
+  listApiKeys: (id: string) => req<ApiKeyInfo[]>(`/accounts/${id}/api-keys`),
+  deleteApiKey: (id: string, fp: string) =>
+    req(`/accounts/${id}/api-keys/${encodeURIComponent(fp)}`, { method: 'DELETE' }),
+  authStatus: () => req<{ locked: boolean }>('/auth/status'),
+  authLogin: (password: string) =>
+    req<{ ok: boolean; token: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  getSystemSettings: () => req<{ monitor_interval_min: number; has_panel_password: boolean }>('/settings/system'),
+  updateSystemSettings: (payload: { monitor_interval_min: number; panel_password?: string }) =>
+    req<{ monitor_interval_min: number; has_panel_password: boolean }>('/settings/system', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   terminateInstance: (id: string, instId: string, preserveBootVolume = false) =>
     req(`/accounts/${id}/instances/${instId}?preserve_boot_volume=${preserveBootVolume}`, {

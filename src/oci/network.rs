@@ -31,6 +31,8 @@ pub struct ChangeIpResult {
     pub old_ip: Option<String>,
     pub new_ip: String,
     pub private_ip_id: String,
+    pub tcp_reachable: bool,
+    pub tcp_latency_ms: Option<u128>,
 }
 
 pub async fn list_subnets(client: &OciClient) -> Result<Vec<SubnetInfo>> {
@@ -208,12 +210,231 @@ pub async fn change_public_ip(client: &OciClient, instance_id: &str) -> Result<C
         .context("New public IP missing in response")?
         .to_string();
 
+    // Wait briefly and probe TCP port 22 connectivity on the new public IP
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let (tcp_reachable, tcp_latency_ms) = tcp_probe(&new_ip, 22).await;
+
     Ok(ChangeIpResult {
         instance_id: instance_id.to_string(),
         old_ip,
         new_ip,
         private_ip_id: priv_ip_id,
+        tcp_reachable,
+        tcp_latency_ms,
     })
+}
+
+pub async fn tcp_probe(ip: &str, port: u16) -> (bool, Option<u128>) {
+    let addr = format!("{}:{}", ip, port);
+    let start = std::time::Instant::now();
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        tokio::net::TcpStream::connect(&addr),
+    )
+    .await
+    {
+        Ok(Ok(_)) => (true, Some(start.elapsed().as_millis())),
+        _ => (false, None),
+    }
+}
+
+/// One-click enable IPv6 on VCN + Subnet + RouteTable + SecurityList and assign a public IPv6 to an instance VNIC.
+pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> Result<Value> {
+    let host = client.iaas_host();
+    let comp = client.compartment_id();
+
+    let vnic_atts = client
+        .get(
+            &host,
+            &format!(
+                "/20160918/vnicAttachments?compartmentId={}&instanceId={}",
+                comp, instance_id
+            ),
+        )
+        .await?;
+    let att = vnic_atts
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|a| a.get("lifecycleState").and_then(Value::as_str) == Some("ATTACHED"))
+        })
+        .context("No attached VNIC found")?;
+    let vnic_id = att["vnicId"].as_str().context("missing vnicId")?.to_string();
+    let subnet_id = att["subnetId"]
+        .as_str()
+        .context("missing subnetId")?
+        .to_string();
+
+    // Check if VNIC already has an IPv6
+    if let Ok(existing_v6) = client
+        .get(&host, &format!("/20160918/ipv6s?vnicId={}", vnic_id))
+        .await
+    {
+        if let Some(ip) = existing_v6
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.get("ipAddress"))
+            .and_then(Value::as_str)
+        {
+            return Ok(json!({ "ipv6": ip, "alreadyEnabled": true }));
+        }
+    }
+
+    // 1. Fetch Subnet & VCN
+    let subnet = client
+        .get(&host, &format!("/20160918/subnets/{}", subnet_id))
+        .await?;
+    let vcn_id = subnet["vcnId"].as_str().context("missing vcnId")?.to_string();
+    let mut vcn = client
+        .get(&host, &format!("/20160918/vcns/{}", vcn_id))
+        .await?;
+
+    // 2. Ensure VCN has an IPv6 /56 CIDR
+    let mut vcn_v6 = vcn
+        .get("ipv6CidrBlocks")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+        .map(String::from);
+
+    if vcn_v6.is_none() {
+        let _ = client
+            .post(
+                &host,
+                &format!("/20160918/vcns/{}/actions/addIpv6VcnCidr", vcn_id),
+                Some(&json!({ "isOracleGuaAllocationEnabled": true })),
+            )
+            .await?;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        vcn = client
+            .get(&host, &format!("/20160918/vcns/{}", vcn_id))
+            .await?;
+        vcn_v6 = vcn
+            .get("ipv6CidrBlocks")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .map(String::from);
+    }
+
+    let vcn_cidr = vcn_v6.context("Failed to obtain IPv6 CIDR on VCN")?;
+
+    // 3. Ensure Subnet has an IPv6 /64 CIDR
+    let sub_has_v6 = subnet
+        .get("ipv6CidrBlocks")
+        .and_then(Value::as_array)
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if !sub_has_v6 {
+        // Convert /56 like "2603:c020:4001:aa00::/56" -> "2603:c020:4001:aa00::/64"
+        let sub_cidr = vcn_cidr.replace("/56", "/64");
+        let _ = client
+            .put(
+                &host,
+                &format!("/20160918/subnets/{}", subnet_id),
+                &json!({ "ipv6CidrBlock": sub_cidr }),
+            )
+            .await?;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+
+    // 4. Add ::/0 -> IGW route rule if missing
+    if let Some(rt_id) = subnet.get("routeTableId").and_then(Value::as_str) {
+        if let Ok(rt) = client
+            .get(&host, &format!("/20160918/routeTables/{}", rt_id))
+            .await
+        {
+            let mut rules = rt
+                .get("routeRules")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let has_v6_route = rules
+                .iter()
+                .any(|r| r.get("destination").and_then(Value::as_str) == Some("::/0"));
+            if !has_v6_route {
+                let igw_id = rules
+                    .iter()
+                    .find(|r| r.get("destination").and_then(Value::as_str) == Some("0.0.0.0/0"))
+                    .and_then(|r| r.get("networkEntityId").and_then(Value::as_str))
+                    .map(String::from);
+                if let Some(igw) = igw_id {
+                    rules.push(json!({
+                        "destination": "::/0",
+                        "destinationType": "CIDR_BLOCK",
+                        "networkEntityId": igw
+                    }));
+                    let _ = client
+                        .put(
+                            &host,
+                            &format!("/20160918/routeTables/{}", rt_id),
+                            &json!({ "routeRules": rules }),
+                        )
+                        .await;
+                }
+            }
+        }
+    }
+
+    // 5. Add ::/0 allow rule on subnet's first security list if missing
+    if let Some(sl_id) = subnet
+        .get("securityListIds")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+    {
+        if let Ok(sl) = client
+            .get(&host, &format!("/20160918/securityLists/{}", sl_id))
+            .await
+        {
+            let mut ingress = sl
+                .get("ingressSecurityRules")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut egress = sl
+                .get("egressSecurityRules")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if !ingress.iter().any(|r| r.get("source").and_then(Value::as_str) == Some("::/0")) {
+                ingress.push(json!({
+                    "protocol": "all",
+                    "source": "::/0",
+                    "sourceType": "CIDR_BLOCK",
+                    "isStateless": false,
+                    "description": "Allow all IPv6 ingress (OCI Pilot)"
+                }));
+            }
+            if !egress.iter().any(|r| r.get("destination").and_then(Value::as_str) == Some("::/0")) {
+                egress.push(json!({
+                    "protocol": "all",
+                    "destination": "::/0",
+                    "destinationType": "CIDR_BLOCK",
+                    "isStateless": false,
+                    "description": "Allow all IPv6 egress (OCI Pilot)"
+                }));
+            }
+            let _ = client
+                .put(
+                    &host,
+                    &format!("/20160918/securityLists/{}", sl_id),
+                    &json!({ "ingressSecurityRules": ingress, "egressSecurityRules": egress }),
+                )
+                .await;
+        }
+    }
+
+    // 6. Allocate IPv6 address on the VNIC
+    let created = client
+        .post(&host, "/20160918/ipv6s", Some(&json!({ "vnicId": vnic_id })))
+        .await
+        .context("Failed to assign IPv6 address to VNIC")?;
+
+    Ok(json!({
+        "ipv6": created["ipAddress"],
+        "alreadyEnabled": false
+    }))
 }
 
 /// One-click open all ingress and egress traffic (0.0.0.0/0, protocol = all) on a Security List.
