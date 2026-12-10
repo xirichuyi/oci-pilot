@@ -1,31 +1,94 @@
-# OCI Pilot 🚀
+# OCI Pilot
 
-**甲骨文云（Oracle Cloud Infrastructure）全功能 API 控制面板、智能抢机引擎与 CLI 工具**
+**面向多账号规模设计的甲骨文云（Oracle Cloud Infrastructure）全功能控制面板、智能抢机引擎、Telegram Bot 与 CLI 工具**
 
-基于 **Rust（Axum + Tokio + Reqwest + 纯 Rust RSA-SHA256 签名）** 与 **React 19（Vite + TypeScript + Tailwind CSS）** 构建，单二进制后端 + 现代暗色 Web UI，零 Python/OCI-CLI 外部依赖。
+基于 **Rust（Axum + Tokio + Reqwest + 纯 Rust RSA-SHA256 签名）** 与 **React 19（Vite + TypeScript + Tailwind CSS）** 构建。单二进制后端，内置分层 TTL 磁盘缓存与加密存储，零 Python / OCI-CLI / Redis 外部依赖。
+
+![OCI Pilot 概览](docs/screenshots/01-overview.png)
 
 ---
 
-## 核心功能
+## 界面预览
 
-- **多账号统一管理**：支持同时导入多个甲骨文租户（美西、法兰克福、首尔、东京、新加坡等），直接粘贴 `~/.oci/config` 与私钥 PEM。
-- **自动抢机引擎（Grabber）**：
-  - 支持 ARM（`VM.Standard.A1.Flex`：1C6G / 2C12G / 4C24G）与 AMD（`VM.Standard.E2.1.Micro`）。
-  - 自动发现并轮询全部可用域（AD）、智能防 `429 TooManyRequests` 退避、支持自定义 SSH 公钥与 Cloud-init 开机脚本。
-  - 抢机成功后自动获取公网 IP 并通过 **Telegram / Webhook** 推送通知。
-- **实例一键运维**：
-  - 一键 **更换公网 IP**（自动释放旧临时 IP 并重新分配新 IP）。
-  - 一键 **在线升降配**（Flex 机型调整 OCPU 核数与内存大小）。
-  - 一键开机、关机、重启、删机、复制 SSH 连接命令。
-- **网络与安全组**：
-  - 一键 **放通安全列表全部端口**（`0.0.0.0/0` 入站/出站）。
-  - 一键放行指定 TCP / UDP 端口规则。
-  - 新账号一键初始化默认网络栈（VCN + 互联网网关 + 路由表 + 全放通公网子网）。
-- **探活与免费额度审计**：
-  - 一键 **全账号探活**（检测 API 密钥有效性、封号/限流状态与响应延迟）。
-  - **Always Free 免费额度审计**（ARM OCPU / 内存、AMD Micro、200GB 引导卷使用率、未挂载孤立卷告警）。
-- **存储与备份**：
-  - 引导卷在线扩容、一键增量快照备份、一键清理未挂载孤立引导卷。
+### 1. 多账号管理（永久免费 / 30 天试用倒计时 / PAYG / 注册时间 / 分组 / 批量运维）
+支持自动同步租户名、登录邮箱、注册时间与号龄、订阅区域；支持按分组、状态、额度、账号类型筛选，以及批量设分组、批量分配代理池、批量同步、批量探活、批量放通安全组、导出 CSV。
+
+![租户账号管理](docs/screenshots/02-accounts.png)
+
+### 2. 全局账号范围切换（全部账号 / 按分组 / 单号）
+账号达到十几个甚至几十个时，可通过顶部全局范围选择器按「全部账号」「自定义分组」或「单个账号」即时切换，全站列表与配额同步联动。
+
+![全局范围切换](docs/screenshots/08-scope-picker.png)
+
+### 3. 跨账号实例管理
+聚合展示范围内所有账号和区域的实例，支持一键换公网 IP、一键开启 IPv6、在线升降配（Flex）、重装系统、串口救砖、开关机、复制 SSH Config 与导出 CSV；异常账号错误自动折叠汇总，不刷屏。
+
+![跨账号实例管理](docs/screenshots/03-instances.png)
+
+### 4. 引导卷与多账号 200 GB 免费存储配额
+按账号独立核算 200 GB Always Free 引导卷上限，默认采用**紧凑告警模式**（自动突出超额、接近上限和加载失败账号，正常账号可按需展开滚动查看），支持在线扩容、快照备份以及**一键批量删除孤立引导卷释放额度**。
+
+![引导卷与多账号配额](docs/screenshots/04-boot-volumes.png)
+
+### 5. 多账号智能抢机引擎（Grabber）
+支持 ARM（`VM.Standard.A1.Flex`：1C6G / 2C12G / 4C24G）与 AMD（`VM.Standard.E2.1.Micro`），支持多账号并发抢机、全可用域轮询、规格自动降级（Fallback）、`429 TooManyRequests` 指数退避、随机抖动，以及**抢到后一条龙自动放通全端口 + 自动开启 IPv6**。
+
+![抢机任务](docs/screenshots/05-grabber.png)
+
+### 6. 出站流量熔断 & 本月账单费用汇总
+监控每个账号与实例的本月出站流量（Always Free 每号 10 TB/月）并支持超限告警 / 自动关机熔断；同时接入 OCI Usage API 展示各账号本月费用与分服务明细。
+
+![出站流量与本月账单](docs/screenshots/06-traffic-cost.png)
+
+### 7. 跨账号审计日志与服务限额
+支持一次扫描全部账号的根区间 API 写操作审计日志，自动高亮敏感事件（增删 API 密钥、修改安全规则、删除实例等）并支持导出 CSV；服务限额页支持全账号聚合查看各区域配额与余量。
+
+![审计日志](docs/screenshots/07-audit.png)
+
+---
+
+## 完整功能清单
+
+### 一、多账号与集群治理
+- **批量导入 & 自动补全**：支持粘贴 `~/.oci/config` + 私钥 PEM 单个或批量导入，自动调用 OCI Identity API 拉取租户名、登录邮箱、**账号注册时间（号龄）**、主区域与全部已订阅区域。
+- **账号类型自动识别与试用期告警**：结合计算限额与注册时间自动区分 `永久免费（FREE）`、`30 天试用（TRIAL，自动计算剩余天数）`、`按量付费（PAYG）`；后台巡检在试用期剩余 ≤ 3 天时自动推送到期提醒。
+- **分组与全局范围**：支持为账号批量设置分组（如 `欧洲`、`亚洲`、`美西`），顶部范围选择器支持按全部 / 分组 / 单号即时过滤全站资源。
+- **批量运维**：批量探活、批量同步元数据、**批量设置出口代理（支持单代理或代理池轮询分配，HTTP / HTTPS / SOCKS5）**、批量放通全部安全列表、批量创建抢机任务、导出账号 CSV。
+- **健康巡检历史**：自动记录每个账号最近 30 次探活/巡检结果、响应延迟与连续失败次数，落盘保存至 `data/health_history.json`。
+
+### 二、计算与抢机引擎
+- **智能抢机引擎**：
+  - 支持 ARM Flex（1C6G / 2C12G / 4C24G 自定义）与 AMD Micro，支持自动降级规格列表。
+  - 自动发现区域内所有可用域（AD）并轮询，遇到 `429` 自动指数退避（120s → 240s → 480s → 960s），支持自定义间隔与随机抖动。
+  - 支持自定义 SSH 公钥与 Cloud-init 开机脚本。
+  - **抢机成功一条龙**：可选抢到后自动放通安全列表全端口、自动开启 IPv6，并通过通知渠道推送实例 OCID 与公网 IP。
+  - 任务状态持久化至 `data/jobs.json`，服务重启自动恢复未完成的抢机任务。
+- **实例全生命周期管理**：开机、关机、重启、终结、Flex 在线升降配、重装系统（可选引导卷大小）、串口救砖（Console Connection）、进入/退出救援模式、自定义镜像制作与管理。
+
+### 三、网络管理
+- **公网 IP 运维**：一键换临时公网 IP（换完自动 TCP 探活测延迟）、**定向刷 IP（IP Hunt）**（循环更换公网 IP 直到命中指定 CIDR 网段）、保留公网 IP 池申请与实例间热换绑。
+- **IPv6 一键开通**：自动补齐 VCN IPv6 CIDR、子网 IPv6 CIDR、默认路由与安全规则，并为实例主网卡分配 IPv6 地址。
+- **防火墙管理**：安全列表（Security Lists）入站/出站规则可视化编辑、一键放通全端口、一键初始化新账号默认网络栈（VCN + IGW + 路由表 + 公网子网）；支持网络安全组（NSG）与多网卡（VNIC）管理。
+
+### 四、存储与备份
+- **引导卷（Boot Volumes）**：多账号独立 200 GB 免费额度统计（超额/接近上限告警 + 失败账号剔除分母）、在线扩容、即时快照备份、**一键单个/批量释放未挂载的孤立引导卷**。
+- **块存储卷（Block Volumes）**：数据盘创建、挂载/卸载、在线扩容与 VPU 性能调整。
+- **备份与定时快照**：引导卷/块存储卷备份管理、从备份恢复、定时快照策略。
+- **对象存储（Object Storage）**：跨账号 Bucket 列表、访问权限切换、文件上传/下载/重命名/建目录、预认证分享链接（PAR）与生命周期规则。
+
+### 五、监控、费用与自动化
+- **出站流量 & 流量熔断**：按账号与实例统计本月出站流量（对比 10 TB 免费额度），支持设置账号/单机阈值告警与**超限自动关机熔断**。
+- **本月账单费用（OCI Usage API）**：按账号与服务维度拉取本月计费明细，及时发现 PAYG / 试用号意外扣费。
+- **实例监控与闲置检测**：CPU / 内存 / 网络 / 磁盘监控曲线与低负载闲置判定。
+- **动态域名（DDNS）**：支持 Cloudflare、阿里云 DNS、DNSPod、Namecheap，IP 变化自动同步解析。
+- **自动化工作流**：支持「实例意外停止」「账号异常」「抢机成功」「流量超限」等触发器与自定义动作联动，支持实例意外关机自动保活拉起。
+
+### 六、治理、通知、Telegram Bot 与安全
+- **服务限额 & 审计日志**：支持单号或全账号一次扫描服务限额与 API 写操作审计日志，敏感操作高亮并支持导出 CSV。
+- **多渠道通知**：支持 Telegram Bot、Bark、钉钉、飞书、企业微信、通用 Webhook、SMTP 邮件。
+- **Telegram Bot 交互控制**：支持 `/list`（分页展示跨账号实例与租户/区域标签）、快捷开关机、换 IP 等远程操作。
+- **内置分层 TTL 磁盘缓存**：零外部依赖（无需单独部署 Redis），准静态元数据缓存 6h、低频资源 5m、实例/概览 2m，异步落盘至 `data/cache.json`；写操作自动失效对应账号缓存，支持 `?refresh=true` 强刷。
+- **安全与备份**：本地 `data/master.key` 对私钥与敏感配置进行 AES-256-GCM 加密存储；支持面板密码、TOTP 两步验证（2FA）、API Token 管理、主密钥轮换与加密配置包导出/导入。
 
 ---
 
@@ -47,9 +110,27 @@ cargo build --release
 ./target/release/oci-pilot serve --host 0.0.0.0 --port 8088
 ```
 
-浏览器打开 `http://<你的服务器IP>:8088`，在「账号与通知」页面粘贴你的 OCI 配置与私钥即可开始使用。
+浏览器访问 `http://<你的服务器IP>:8088`，在 **身份与安全 → 租户账号** 中点击「导入账号」，粘贴 OCI 配置与私钥 PEM 即可自动同步租户名、邮箱、注册时间与区域。
 
-### 3. CLI 命令行用法
+### 3. systemd 常驻服务示例
+
+```ini
+[Unit]
+Description=OCI Pilot Web & API Server
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/oci-pilot
+ExecStart=/opt/oci-pilot/target/release/oci-pilot serve --host 0.0.0.0 --port 8088
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### 4. CLI 命令行用法
 
 ```bash
 # 导入账号
@@ -70,7 +151,7 @@ oci-pilot change-ip --account frankfurt --instance <INSTANCE_OCID>
 # 一键升降配（2C12G -> 4C24G）
 oci-pilot resize --account frankfurt --instance <INSTANCE_OCID> --ocpus 4 --memory 24
 
-# 一键放通安全组全部端口
+# 一键放通安全列表全部端口
 oci-pilot open-ports --account frankfurt --security-list <SECURITY_LIST_OCID>
 
 # 命令行启动 2C12G 抢机
@@ -79,10 +160,14 @@ oci-pilot grab --account frankfurt --ocpus 2 --memory 12 --disk 50 --interval 40
 
 ---
 
-## 安全说明
+## 数据目录与安全说明
 
-- 运行时账号配置和私钥仅保存在本地 `data/config.json`（文件权限自动设为 `0600`），并已在 `.gitignore` 中排除，**切勿将私钥或 `data/` 目录提交至公开仓库**。
-- 如果部署在公网服务器，建议配合反向代理（Caddy / Nginx）开启 HTTPS 与 Basic Auth 或通过 SSH 隧道访问。
+- 运行时所有本地数据保存在 `data/` 目录（已在 `.gitignore` 中排除）：
+  - `data/config.json`：账号配置与系统设置（私钥经 `data/master.key` 加密存储，权限 `0600`）
+  - `data/cache.json`：分层 TTL 缓存快照
+  - `data/health_history.json`：账号巡检历史记录
+  - `data/jobs.json` / `data/tasks.json`：抢机与后台任务状态
+- **公网部署建议**：务必在「系统 → 系统设置 / 安全与备份」中开启面板密码与 TOTP 两步验证，并配合 HTTPS 反向代理（Caddy / Nginx / Cloudflare Tunnel）访问。
 
 ## License
 
