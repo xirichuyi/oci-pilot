@@ -1,6 +1,8 @@
 export interface AccountSummary {
   id: string
   name: string
+  tenancy_name?: string | null
+  user_email?: string | null
   user: string
   fingerprint: string
   tenancy: string
@@ -111,11 +113,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   listAccounts: () => req<AccountSummary[]>('/accounts'),
   addAccount: (payload: {
-    name: string
+    name?: string
     ini_config: string
     private_key_pem: string
     default_ssh_pub_key?: string
   }) => req<AccountSummary>('/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  syncAccount: (id: string) => req<AccountSummary>(`/accounts/${id}/sync`, { method: 'POST' }),
   deleteAccount: (id: string) => req(`/accounts/${id}`, { method: 'DELETE' }),
 
   healthAll: () => req<HealthReport[]>('/health'),

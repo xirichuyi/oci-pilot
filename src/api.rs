@@ -49,6 +49,7 @@ pub fn build_router(state: AppState) -> Router {
         // Accounts
         .route("/accounts", get(list_accounts).post(add_account))
         .route("/accounts/{id}", delete(delete_account))
+        .route("/accounts/{id}/sync", post(sync_account))
         // Health & Free Tier Audit
         .route("/health", get(health_all))
         .route("/accounts/{id}/health", get(health_one))
@@ -132,13 +133,60 @@ async fn get_client(state: &AppState, account_id: &str) -> anyhow::Result<OciCli
 }
 
 async fn list_accounts(State(state): State<AppState>) -> ApiResult<Vec<AccountSummary>> {
+    // Auto-backfill tenancy_name and user_email for accounts imported before identity sync
+    let missing_ids: Vec<String> = {
+        let cfg = state.config.read().await;
+        cfg.accounts
+            .iter()
+            .filter(|a| a.tenancy_name.is_none() || a.user_email.is_none())
+            .map(|a| a.id.clone())
+            .collect()
+    };
+
+    if !missing_ids.is_empty() {
+        let mut updates = Vec::new();
+        for id in missing_ids {
+            if let Ok(client) = get_client(&state, &id).await {
+                let ident = identity::fetch_account_identity(&client).await;
+                updates.push((id, ident));
+            }
+        }
+        if !updates.is_empty() {
+            let mut cfg = state.config.write().await;
+            let mut changed = false;
+            for (id, ident) in updates {
+                if let Some(acc) = cfg.accounts.iter_mut().find(|a| a.id == id) {
+                    if ident.tenancy_name.is_some() {
+                        acc.tenancy_name = ident.tenancy_name;
+                        changed = true;
+                    }
+                    if ident.user_email.is_some() {
+                        acc.user_email = ident.user_email;
+                        changed = true;
+                    }
+                    if acc.name.trim().is_empty() {
+                        acc.name = acc
+                            .tenancy_name
+                            .clone()
+                            .or_else(|| acc.user_email.clone())
+                            .unwrap_or_else(|| acc.region.clone());
+                    }
+                }
+            }
+            if changed {
+                let _ = save_config(&state.config_path, &cfg);
+            }
+        }
+    }
+
     let cfg = state.config.read().await;
     Ok(Json(cfg.accounts.iter().map(AccountConfig::redacted).collect()))
 }
 
 #[derive(Deserialize)]
 struct AddAccountReq {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
     ini_config: String,
     private_key_pem: String,
     default_ssh_pub_key: Option<String>,
@@ -148,17 +196,50 @@ async fn add_account(
     State(state): State<AppState>,
     Json(req): Json<AddAccountReq>,
 ) -> ApiResult<AccountSummary> {
-    let acc = parse_oci_ini(
-        req.name,
+    let provided_name = req.name.unwrap_or_default().trim().to_string();
+    let mut acc = parse_oci_ini(
+        provided_name.clone(),
         &req.ini_config,
         req.private_key_pem,
         req.default_ssh_pub_key,
     )?;
-    // Verify private key parses cleanly before saving
-    let _ = OciClient::new(acc.clone())?;
+    // Verify private key parses cleanly & auto-fetch Tenancy Name + Email from OCI Identity API
+    let client = OciClient::new(acc.clone())?;
+    let ident = identity::fetch_account_identity(&client).await;
+    acc.tenancy_name = ident.tenancy_name.clone();
+    acc.user_email = ident.user_email.clone();
+    if provided_name.is_empty() {
+        acc.name = ident
+            .tenancy_name
+            .or(ident.user_email)
+            .unwrap_or_else(|| acc.region.clone());
+    }
     let summary = acc.redacted();
     let mut cfg = state.config.write().await;
     cfg.accounts.push(acc);
+    save_config(&state.config_path, &cfg)?;
+    Ok(Json(summary))
+}
+
+async fn sync_account(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<AccountSummary> {
+    let client = get_client(&state, &id).await?;
+    let ident = identity::fetch_account_identity(&client).await;
+    let mut cfg = state.config.write().await;
+    let acc = cfg
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == id)
+        .ok_or_else(|| anyhow::anyhow!("Account not found"))?;
+    if ident.tenancy_name.is_some() {
+        acc.tenancy_name = ident.tenancy_name;
+    }
+    if ident.user_email.is_some() {
+        acc.user_email = ident.user_email;
+    }
+    let summary = acc.redacted();
     save_config(&state.config_path, &cfg)?;
     Ok(Json(summary))
 }

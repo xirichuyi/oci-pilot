@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity, AlertTriangle, CheckCircle2, Cpu, HardDrive, RefreshCw, Server, XCircle } from 'lucide-react'
+import { Activity, RefreshCw } from 'lucide-react'
 import { api, FreeTierAudit, HealthReport } from '../api'
 
 interface Props {
@@ -10,22 +10,50 @@ interface Props {
   onToast: (msg: string, isErr?: boolean) => void
 }
 
-function Meter({ label, used, limit, unit }: { label: string; used: number; limit: number; unit: string }) {
-  const pct = Math.min(100, Math.round((used / Math.max(limit, 1)) * 100))
-  const warn = pct >= 90
+function QuotaDonut({ used, limit, label }: { used: number; limit: number; label: string }) {
+  const size = 186
+  const c = size / 2
+  const rOut = 84
+  const rIn = 58
+  const rMid = (rOut + rIn) / 2
+  const circ = 2 * Math.PI * rMid
+  const pct = Math.min(1, used / Math.max(limit, 1))
+  const dash = circ * pct
+
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-      <div className="flex items-center justify-between text-sm">
-        <span className="text-slate-400">{label}</span>
-        <span className={`font-mono font-semibold ${warn ? 'text-amber-400' : 'text-emerald-400'}`}>
-          {used} / {limit} {unit}
-        </span>
-      </div>
-      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-800">
-        <div
-          className={`h-full rounded-full transition-all ${warn ? 'bg-amber-500' : 'bg-indigo-500'}`}
-          style={{ width: `${pct}%` }}
+    <div className="relative mx-auto flex items-center justify-center" style={{ width: size, height: size }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <circle
+          cx={c}
+          cy={c}
+          r={rMid}
+          fill="none"
+          stroke="var(--srf-well)"
+          strokeWidth={rOut - rIn}
         />
+        <circle
+          cx={c}
+          cy={c}
+          r={rMid}
+          fill="none"
+          stroke={pct >= 0.9 ? 'var(--srf-warn)' : 'var(--srf-accent)'}
+          strokeWidth={rOut - rIn}
+          strokeDasharray={`${dash} ${circ}`}
+          strokeLinecap="round"
+          transform={`rotate(-90 ${c} ${c})`}
+          style={{ transition: 'stroke-dasharray 0.6s cubic-bezier(0.22, 1, 0.36, 1)' }}
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+        <span className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--srf-ink-3)' }}>
+          {label}
+        </span>
+        <span style={{ fontFamily: 'var(--srf-display)', fontSize: 26, fontWeight: 600 }}>
+          {Math.round(pct * 100)}%
+        </span>
+        <span className="text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+          {used} / {limit} GB
+        </span>
       </div>
     </div>
   )
@@ -34,6 +62,7 @@ function Meter({ label, used, limit, unit }: { label: string; used: number; limi
 export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, onToast }: Props) {
   const [reports, setReports] = useState<HealthReport[]>([])
   const [probing, setProbing] = useState(false)
+  const [focusKpi, setFocusKpi] = useState<'arm' | 'mem' | 'disk' | 'inst'>('arm')
 
   const runHealthAll = async () => {
     setProbing(true)
@@ -50,115 +79,213 @@ export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, on
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold text-white">总览与账号探活</h2>
-          <p className="text-sm text-slate-400">查看 Always Free 永久免费额度消耗，批量检测账号与 API 存活状态</p>
-        </div>
-        <div className="flex gap-2">
-          {accountId && (
-            <button
-              onClick={onRefreshAudit}
-              disabled={loadingAudit}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-4 w-4 ${loadingAudit ? 'animate-spin' : ''}`} />
-              刷新额度
-            </button>
-          )}
-          <button
-            onClick={runHealthAll}
-            disabled={probing}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            <Activity className={`h-4 w-4 ${probing ? 'animate-pulse' : ''}`} />
-            {probing ? '探活中...' : '一键全账号探活'}
-          </button>
-        </div>
-      </div>
-
       {audit ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <Meter label="ARM OCPU (A1.Flex)" used={audit.arm_ocpus_used} limit={audit.arm_ocpus_limit} unit="核" />
-            <Meter label="ARM 内存 (A1.Flex)" used={audit.arm_memory_gb_used} limit={audit.arm_memory_gb_limit} unit="GB" />
-            <Meter label="AMD 免费机型 (E2.Micro)" used={audit.amd_micro_used} limit={audit.amd_micro_limit} unit="台" />
-            <Meter label="引导卷总容量" used={audit.boot_volume_gb_used} limit={audit.boot_volume_gb_limit} unit="GB" />
-          </div>
+        <>
+          <section className="srf-kpis">
+            <button
+              type="button"
+              onClick={() => setFocusKpi('arm')}
+              className={`srf-kpi srf-reveal ${focusKpi === 'arm' ? 'on' : ''}`}
+              style={{ '--i': 1 } as React.CSSProperties}
+            >
+              <span className="srf-kpi-top">
+                <span className="srf-kpi-label">ARM OCPU (A1.Flex)</span>
+                <span className={`srf-kpi-radio ${focusKpi === 'arm' ? 'on' : ''}`}>
+                  <span className="srf-kpi-radio-dot" />
+                </span>
+              </span>
+              <span className="srf-kpi-value">
+                {audit.arm_ocpus_used}
+                <span className="srf-u">/ {audit.arm_ocpus_limit} 核</span>
+              </span>
+              <div className="srf-bar-track">
+                <div
+                  className="srf-bar-fill"
+                  style={{ width: `${Math.min(100, (audit.arm_ocpus_used / audit.arm_ocpus_limit) * 100)}%` }}
+                />
+              </div>
+              <span className="srf-kpi-foot">
+                <span>剩余 {Math.max(0, audit.arm_ocpus_limit - audit.arm_ocpus_used)} OCPU</span>
+                <span>Always Free</span>
+              </span>
+            </button>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <Server className="h-8 w-8 text-indigo-400" />
-              <div>
-                <div className="text-xs text-slate-400">实例总数 / 运行中</div>
-                <div className="text-lg font-semibold text-white">
-                  {audit.total_instances} / <span className="text-emerald-400">{audit.running_instances}</span>
-                </div>
+            <button
+              type="button"
+              onClick={() => setFocusKpi('mem')}
+              className={`srf-kpi srf-reveal ${focusKpi === 'mem' ? 'on' : ''}`}
+              style={{ '--i': 2 } as React.CSSProperties}
+            >
+              <span className="srf-kpi-top">
+                <span className="srf-kpi-label">ARM 内存</span>
+                <span className={`srf-kpi-radio ${focusKpi === 'mem' ? 'on' : ''}`}>
+                  <span className="srf-kpi-radio-dot" />
+                </span>
+              </span>
+              <span className="srf-kpi-value">
+                {audit.arm_memory_gb_used}
+                <span className="srf-u">/ {audit.arm_memory_gb_limit} GB</span>
+              </span>
+              <div className="srf-bar-track">
+                <div
+                  className="srf-bar-fill"
+                  style={{ width: `${Math.min(100, (audit.arm_memory_gb_used / audit.arm_memory_gb_limit) * 100)}%` }}
+                />
               </div>
-            </div>
-            <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <Cpu className="h-8 w-8 text-sky-400" />
-              <div>
-                <div className="text-xs text-slate-400">剩余免费 ARM 额度</div>
-                <div className="text-lg font-semibold text-white">
-                  {Math.max(0, audit.arm_ocpus_limit - audit.arm_ocpus_used)}C /{' '}
-                  {Math.max(0, audit.arm_memory_gb_limit - audit.arm_memory_gb_used)}G
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-              <HardDrive className={`h-8 w-8 ${audit.orphaned_volumes_count > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
-              <div>
-                <div className="text-xs text-slate-400">未挂载孤立引导卷</div>
-                <div className="text-lg font-semibold text-white">
-                  {audit.orphaned_volumes_count}{' '}
-                  <span className="text-xs font-normal text-slate-400">
-                    {audit.orphaned_volumes_count > 0 ? '（建议去存储页清理）' : '（无冗余）'}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-sm text-slate-400">
-          {accountId ? '点击「刷新额度」加载当前账号免费资源使用情况' : '请先在「账号与通知」页面导入至少一个甲骨文账号'}
-        </div>
-      )}
+              <span className="srf-kpi-foot">
+                <span>剩余 {Math.max(0, audit.arm_memory_gb_limit - audit.arm_memory_gb_used)} GB</span>
+                <span>Ampere A1</span>
+              </span>
+            </button>
 
-      {reports.length > 0 && (
-        <div className="space-y-3">
-          <h3 className="text-sm font-medium text-slate-300">多账号探活结果</h3>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {reports.map((r) => (
-              <div
-                key={r.account_id}
-                className="flex items-start justify-between rounded-xl border border-slate-800 bg-slate-900/80 p-4"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    {r.status === 'ALIVE' ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    ) : r.status === 'RATE_LIMITED' ? (
-                      <AlertTriangle className="h-4 w-4 text-amber-400" />
-                    ) : (
-                      <XCircle className="h-4 w-4 text-rose-400" />
-                    )}
-                    <span className="font-medium text-white">{r.account_name}</span>
-                    <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">{r.region}</span>
-                  </div>
-                  <p className="text-xs text-slate-400">{r.message}</p>
-                  {r.availability_domains.length > 0 && (
-                    <p className="text-xs text-slate-500">可用域: {r.availability_domains.length} 个</p>
+            <button
+              type="button"
+              onClick={() => setFocusKpi('disk')}
+              className={`srf-kpi srf-reveal ${focusKpi === 'disk' ? 'on' : ''}`}
+              style={{ '--i': 3 } as React.CSSProperties}
+            >
+              <span className="srf-kpi-top">
+                <span className="srf-kpi-label">引导卷存储</span>
+                <span className={`srf-kpi-radio ${focusKpi === 'disk' ? 'on' : ''}`}>
+                  <span className="srf-kpi-radio-dot" />
+                </span>
+              </span>
+              <span className="srf-kpi-value">
+                {audit.boot_volume_gb_used}
+                <span className="srf-u">/ {audit.boot_volume_gb_limit} GB</span>
+              </span>
+              <div className="srf-bar-track">
+                <div
+                  className={`srf-bar-fill ${audit.boot_volume_gb_used >= 180 ? 'warn' : ''}`}
+                  style={{ width: `${Math.min(100, (audit.boot_volume_gb_used / audit.boot_volume_gb_limit) * 100)}%` }}
+                />
+              </div>
+              <span className="srf-kpi-foot">
+                <span>孤立卷 {audit.orphaned_volumes_count} 个</span>
+                <span>免费上限 200GB</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFocusKpi('inst')}
+              className={`srf-kpi srf-reveal ${focusKpi === 'inst' ? 'on' : ''}`}
+              style={{ '--i': 4 } as React.CSSProperties}
+            >
+              <span className="srf-kpi-top">
+                <span className="srf-kpi-label">实例状态</span>
+                <span className={`srf-kpi-radio ${focusKpi === 'inst' ? 'on' : ''}`}>
+                  <span className="srf-kpi-radio-dot" />
+                </span>
+              </span>
+              <span className="srf-kpi-value">
+                {audit.running_instances}
+                <span className="srf-u">/ {audit.total_instances} 运行中</span>
+              </span>
+              <div className="srf-bar-track">
+                <div
+                  className="srf-bar-fill good"
+                  style={{
+                    width: `${audit.total_instances ? (audit.running_instances / audit.total_instances) * 100 : 0}%`,
+                  }}
+                />
+              </div>
+              <span className="srf-kpi-foot">
+                <span>AMD Micro {audit.amd_micro_used}/{audit.amd_micro_limit}</span>
+                <span>实时同步</span>
+              </span>
+            </button>
+          </section>
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+            <section className="srf-card srf-pad srf-reveal" style={{ '--i': 5 } as React.CSSProperties}>
+              <header className="srf-chead mb-4">
+                <div>
+                  <h2 className="srf-ctitle">存储配额占比</h2>
+                  <p className="srf-csub">引导卷总容量不得超过 200 GB 免费线</p>
+                </div>
+              </header>
+              <QuotaDonut used={audit.boot_volume_gb_used} limit={audit.boot_volume_gb_limit} label="引导卷" />
+              <div className="mt-4 flex items-center justify-between border-t pt-3 text-xs" style={{ borderColor: 'var(--srf-line)', color: 'var(--srf-ink-3)' }}>
+                <span>剩余免费存储</span>
+                <strong style={{ color: 'var(--srf-ink)' }}>
+                  {Math.max(0, audit.boot_volume_gb_limit - audit.boot_volume_gb_used)} GB
+                </strong>
+              </div>
+            </section>
+
+            <section className="srf-card srf-pad srf-reveal lg:col-span-2" style={{ '--i': 6 } as React.CSSProperties}>
+              <header className="srf-chead mb-5">
+                <div>
+                  <h2 className="srf-ctitle">多账号 API 探活</h2>
+                  <p className="srf-csub">批量检测各租户密钥有效性、封号状态、可用域数量与响应延迟</p>
+                </div>
+                <div className="flex gap-2">
+                  {accountId && (
+                    <button onClick={onRefreshAudit} disabled={loadingAudit} className="srf-btn srf-btn-sm">
+                      <RefreshCw className={`h-3.5 w-3.5 ${loadingAudit ? 'animate-spin' : ''}`} />
+                      刷新额度
+                    </button>
                   )}
+                  <button onClick={runHealthAll} disabled={probing} className="srf-btn srf-btn-primary srf-btn-sm">
+                    <Activity className={`h-3.5 w-3.5 ${probing ? 'animate-pulse' : ''}`} />
+                    {probing ? '探活中...' : '一键全账号探活'}
+                  </button>
                 </div>
-                <div className="text-right font-mono text-xs">
-                  <div className={r.status === 'ALIVE' ? 'text-emerald-400' : 'text-rose-400'}>{r.status}</div>
-                  <div className="text-slate-500">{r.latency_ms} ms</div>
+              </header>
+
+              {reports.length === 0 ? (
+                <div
+                  className="rounded-xl border border-dashed p-8 text-center text-sm"
+                  style={{ borderColor: 'var(--srf-line-strong)', color: 'var(--srf-ink-3)' }}
+                >
+                  点击右上角「一键全账号探活」，实时检测所有已导入甲骨文账号的 API 连通性与存活状态。
                 </div>
-              </div>
-            ))}
+              ) : (
+                <div className="space-y-2.5">
+                  {reports.map((r) => (
+                    <div
+                      key={r.account_id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3"
+                      style={{ borderColor: 'var(--srf-line)', background: 'var(--srf-raised)' }}
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold">{r.account_name}</span>
+                          <span className="srf-badge">{r.region}</span>
+                        </div>
+                        <p className="mt-0.5 text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+                          {r.message}
+                          {r.availability_domains.length > 0 ? ` · ${r.availability_domains.length} 个可用域` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs font-mono" style={{ color: 'var(--srf-ink-3)' }}>
+                          {r.latency_ms} ms
+                        </span>
+                        <span
+                          className={`srf-badge ${
+                            r.status === 'ALIVE' ? 'good' : r.status === 'RATE_LIMITED' ? 'warn' : 'bad'
+                          }`}
+                        >
+                          <span
+                            className={`srf-dot ${
+                              r.status === 'ALIVE' ? 'good' : r.status === 'RATE_LIMITED' ? 'warn' : 'bad'
+                            }`}
+                          />
+                          {r.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
+        </>
+      ) : (
+        <div className="srf-card srf-pad text-center text-sm" style={{ color: 'var(--srf-ink-3)' }}>
+          {accountId ? '正在加载当前账号免费资源审计...' : '请先前往「账号与通知」导入至少一个甲骨文账号。'}
         </div>
       )}
     </div>

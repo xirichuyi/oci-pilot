@@ -32,6 +32,39 @@ pub struct FreeTierAudit {
     pub running_instances: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountIdentity {
+    pub tenancy_name: Option<String>,
+    pub user_email: Option<String>,
+}
+
+/// Automatically query OCI Identity API for Tenancy Name and User Email/Name.
+pub async fn fetch_account_identity(client: &OciClient) -> AccountIdentity {
+    let host = client.identity_host();
+    let tenancy_name = client
+        .get(&host, &format!("/20160918/tenancies/{}", client.account.tenancy))
+        .await
+        .ok()
+        .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from));
+
+    let user_email = client
+        .get(&host, &format!("/20160918/users/{}", client.account.user))
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("email")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| v.get("name").and_then(Value::as_str))
+                .map(String::from)
+        });
+
+    AccountIdentity {
+        tenancy_name,
+        user_email,
+    }
+}
+
 pub async fn list_availability_domains(client: &OciClient) -> Result<Vec<String>> {
     let path = format!(
         "/20160918/availabilityDomains?compartmentId={}",

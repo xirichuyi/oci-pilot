@@ -32,10 +32,10 @@ enum Commands {
         #[arg(long, default_value_t = 8088)]
         port: u16,
     },
-    /// Import an OCI account from standard ~/.oci/config + private key PEM
+    /// Import an OCI account from standard ~/.oci/config + private key PEM (auto-fetches tenancy name & email)
     AddAccount {
         #[arg(long)]
-        name: String,
+        name: Option<String>,
         #[arg(long)]
         config_file: PathBuf,
         #[arg(long)]
@@ -146,12 +146,25 @@ async fn main() -> Result<()> {
                 Some(p) => Some(fs::read_to_string(p)?),
                 None => None,
             };
-            let acc = parse_oci_ini(name, &ini, pem, ssh_pub)?;
-            let _ = OciClient::new(acc.clone())?;
+            let provided_name = name.unwrap_or_default().trim().to_string();
+            let mut acc = parse_oci_ini(provided_name.clone(), &ini, pem, ssh_pub)?;
+            let client = OciClient::new(acc.clone())?;
+            let ident = identity::fetch_account_identity(&client).await;
+            acc.tenancy_name = ident.tenancy_name.clone();
+            acc.user_email = ident.user_email.clone();
+            if provided_name.is_empty() {
+                acc.name = ident
+                    .tenancy_name
+                    .or(ident.user_email)
+                    .unwrap_or_else(|| acc.region.clone());
+            }
             let mut cfg = load_config(&cfg_path)?;
             cfg.accounts.push(acc.clone());
             save_config(&cfg_path, &cfg)?;
-            println!("Added account '{}' (id={}, region={})", acc.name, acc.id, acc.region);
+            println!(
+                "Added account '{}' (tenancy={:?}, email={:?}, region={})",
+                acc.name, acc.tenancy_name, acc.user_email, acc.region
+            );
         }
         Commands::Health { account } => {
             let cfg = load_config(&cfg_path)?;

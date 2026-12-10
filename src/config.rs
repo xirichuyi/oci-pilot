@@ -8,6 +8,10 @@ use uuid::Uuid;
 pub struct AccountConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub tenancy_name: Option<String>,
+    #[serde(default)]
+    pub user_email: Option<String>,
     pub user: String,
     pub fingerprint: String,
     pub tenancy: String,
@@ -31,6 +35,8 @@ impl AccountConfig {
         AccountSummary {
             id: self.id.clone(),
             name: self.name.clone(),
+            tenancy_name: self.tenancy_name.clone(),
+            user_email: self.user_email.clone(),
             user: self.user.clone(),
             fingerprint: self.fingerprint.clone(),
             tenancy: self.tenancy.clone(),
@@ -46,6 +52,8 @@ impl AccountConfig {
 pub struct AccountSummary {
     pub id: String,
     pub name: String,
+    pub tenancy_name: Option<String>,
+    pub user_email: Option<String>,
     pub user: String,
     pub fingerprint: String,
     pub tenancy: String,
@@ -144,6 +152,8 @@ pub fn parse_oci_ini(
     Ok(AccountConfig {
         id: Uuid::new_v4().to_string(),
         name,
+        tenancy_name: None,
+        user_email: None,
         user,
         fingerprint,
         tenancy,

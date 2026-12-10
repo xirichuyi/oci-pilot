@@ -19,7 +19,13 @@ export function NetworkTab({
   const [port, setPort] = useState('443')
   const [proto, setProto] = useState('tcp')
 
-  if (!accountId) return <div className="text-sm text-slate-400">请先选择一个账号。</div>
+  if (!accountId) {
+    return (
+      <div className="srf-card srf-pad text-sm" style={{ color: 'var(--srf-ink-3)' }}>
+        请先选择一个账号。
+      </div>
+    )
+  }
 
   const openAll = async (slId: string) => {
     if (!confirm('确认一键放通该安全列表的全部入站与出站流量（0.0.0.0/0）？')) return
@@ -69,78 +75,55 @@ export function NetworkTab({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="srf-card srf-pad srf-reveal space-y-5" style={{ '--i': 1 } as React.CSSProperties}>
+      <header className="srf-chead">
         <div>
-          <h2 className="text-xl font-semibold text-white">网络与安全组管理</h2>
-          <p className="text-sm text-slate-400">一键放通全端口、添加单端口规则、新账号一键初始化公网网络栈</p>
+          <h2 className="srf-ctitle">网络与安全组</h2>
+          <p className="srf-csub">一键放通全端口、添加单端口规则，或为新号一键初始化 VCN 与公网子网</p>
         </div>
         <div className="flex gap-2">
-          <button
-            onClick={initNet}
-            disabled={busy === 'init'}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            <Network className="h-4 w-4" /> 一键初始化 VCN/公网子网
+          <button onClick={initNet} disabled={busy === 'init'} className="srf-btn srf-btn-primary srf-btn-sm">
+            <Network className="h-3.5 w-3.5" /> 一键初始化 VCN
           </button>
-          <button
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm text-slate-200 hover:bg-slate-700"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> 刷新
+          <button onClick={onRefresh} disabled={loading} className="srf-btn srf-btn-sm">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>
         </div>
-      </div>
+      </header>
 
-      <div className="space-y-4">
+      <div className="space-y-3">
         {securityLists.map((sl) => (
-          <div key={sl.id} className="rounded-xl border border-slate-800 bg-slate-900/75 p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-5 w-5 text-indigo-400" />
-                  <span className="font-semibold text-white">{sl.display_name}</span>
-                </div>
-                <p className="mt-1 text-xs text-slate-400">
-                  入站规则: {sl.ingress_count} 条 · 出站规则: {sl.egress_count} 条
-                </p>
+          <div
+            key={sl.id}
+            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4"
+            style={{ borderColor: 'var(--srf-line)', background: 'var(--srf-raised)' }}
+          >
+            <div>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4" style={{ color: 'var(--srf-accent)' }} />
+                <span className="font-semibold">{sl.display_name}</span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={proto}
-                  onChange={(e) => setProto(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value="tcp">TCP</option>
-                  <option value="udp">UDP</option>
-                </select>
-                <input
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                  placeholder="端口"
-                  className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                />
-                <button
-                  disabled={busy === sl.id}
-                  onClick={() => addPort(sl.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-                >
-                  <Plus className="h-3.5 w-3.5" /> 放行端口
-                </button>
-                <button
-                  disabled={busy === sl.id}
-                  onClick={() => openAll(sl.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-500"
-                >
-                  <Unlock className="h-3.5 w-3.5" /> 一键放通全部端口
-                </button>
-              </div>
+              <p className="mt-1 text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+                入站规则 {sl.ingress_count} 条 · 出站规则 {sl.egress_count} 条
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select value={proto} onChange={(e) => setProto(e.target.value)} className="srf-select" style={{ width: 84, padding: '5px 8px' }}>
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+              </select>
+              <input value={port} onChange={(e) => setPort(e.target.value)} placeholder="端口" className="srf-input" style={{ width: 84, padding: '5px 8px' }} />
+              <button disabled={busy === sl.id} onClick={() => addPort(sl.id)} className="srf-btn srf-btn-sm">
+                <Plus className="h-3.5 w-3.5" /> 放行端口
+              </button>
+              <button disabled={busy === sl.id} onClick={() => openAll(sl.id)} className="srf-btn srf-btn-warn srf-btn-sm">
+                <Unlock className="h-3.5 w-3.5" /> 一键全端口放通
+              </button>
             </div>
           </div>
         ))}
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -159,7 +142,13 @@ export function StorageTab({
 }) {
   const [busy, setBusy] = useState<string | null>(null)
 
-  if (!accountId) return <div className="text-sm text-slate-400">请先选择一个账号。</div>
+  if (!accountId) {
+    return (
+      <div className="srf-card srf-pad text-sm" style={{ color: 'var(--srf-ink-3)' }}>
+        请先选择一个账号。
+      </div>
+    )
+  }
 
   const resize = async (v: BootVolumeInfo) => {
     const val = prompt(`输入「${v.display_name}」新容量（GB，必须大于当前 ${v.size_in_gbs}GB）：`, String(v.size_in_gbs + 50))
@@ -205,64 +194,77 @@ export function StorageTab({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-xl font-semibold text-white">引导卷与备份管理</h2>
-          <p className="text-sm text-slate-400">在线扩容磁盘、一键创建快照备份、识别并清理未挂载的孤立卷</p>
-        </div>
-        <button
-          onClick={onRefresh}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm text-slate-200 hover:bg-slate-700"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> 刷新
-        </button>
+    <section className="srf-card srf-reveal overflow-hidden" style={{ '--i': 1 } as React.CSSProperties}>
+      <div className="srf-pad border-b" style={{ borderColor: 'var(--srf-line)' }}>
+        <header className="srf-chead">
+          <div>
+            <h2 className="srf-ctitle">引导卷与快照备份</h2>
+            <p className="srf-csub">在线扩容磁盘、一键创建增量快照、识别并清理未挂载的孤立卷</p>
+          </div>
+          <button onClick={onRefresh} disabled={loading} className="srf-btn srf-btn-sm">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+          </button>
+        </header>
       </div>
 
-      <div className="grid grid-cols-1 gap-3">
-        {volumes.map((v) => (
-          <div key={v.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/75 p-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <HardDrive className="h-4 w-4 text-indigo-400" />
-                <span className="font-medium text-white">{v.display_name}</span>
-                {v.is_orphaned && (
-                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-xs text-amber-300">未挂载孤立卷</span>
-                )}
-              </div>
-              <div className="text-xs text-slate-400">
-                {v.size_in_gbs} GB · VPU {v.vpus_per_gb} · {v.availability_domain} · {v.lifecycle_state}
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                disabled={busy === v.id}
-                onClick={() => resize(v)}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-              >
-                扩容
-              </button>
-              <button
-                disabled={busy === v.id}
-                onClick={() => backup(v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-700/70 bg-indigo-950/60 px-3 py-1.5 text-xs text-indigo-300 hover:bg-indigo-900/60"
-              >
-                <Archive className="h-3.5 w-3.5" /> 快照备份
-              </button>
-              {v.is_orphaned && (
-                <button
-                  disabled={busy === v.id}
-                  onClick={() => remove(v)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-900/60"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> 清理
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
+      <div className="overflow-x-auto">
+        <table className="srf-table">
+          <thead>
+            <tr>
+              <th>引导卷名称</th>
+              <th>容量 / 性能</th>
+              <th>可用域</th>
+              <th>挂载状态</th>
+              <th style={{ textAlign: 'right' }}>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {volumes.map((v) => (
+              <tr key={v.id}>
+                <td>
+                  <div className="flex items-center gap-2 font-medium">
+                    <HardDrive className="h-4 w-4" style={{ color: 'var(--srf-accent)' }} />
+                    {v.display_name}
+                  </div>
+                </td>
+                <td>
+                  <strong>{v.size_in_gbs} GB</strong>{' '}
+                  <span className="text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+                    · {v.vpus_per_gb} VPU
+                  </span>
+                </td>
+                <td className="text-xs" style={{ color: 'var(--srf-ink-2)' }}>{v.availability_domain}</td>
+                <td>
+                  {v.is_orphaned ? (
+                    <span className="srf-badge warn">
+                      <span className="srf-dot warn" /> 未挂载孤立卷
+                    </span>
+                  ) : (
+                    <span className="srf-badge good">
+                      <span className="srf-dot good" /> {v.lifecycle_state}
+                    </span>
+                  )}
+                </td>
+                <td>
+                  <div className="flex justify-end gap-1.5">
+                    <button disabled={busy === v.id} onClick={() => resize(v)} className="srf-btn srf-btn-sm">
+                      扩容
+                    </button>
+                    <button disabled={busy === v.id} onClick={() => backup(v)} className="srf-btn srf-btn-sm">
+                      <Archive className="h-3.5 w-3.5" /> 快照
+                    </button>
+                    {v.is_orphaned && (
+                      <button disabled={busy === v.id} onClick={() => remove(v)} className="srf-btn srf-btn-danger srf-btn-sm">
+                        <Trash2 className="h-3.5 w-3.5" /> 清理
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-    </div>
+    </section>
   )
 }

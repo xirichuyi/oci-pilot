@@ -3,10 +3,12 @@ import {
   Activity,
   Cloud,
   HardDrive,
+  Moon,
   Rocket,
   Server,
   Settings,
   Shield,
+  Sun,
 } from 'lucide-react'
 import {
   AccountSummary,
@@ -23,8 +25,32 @@ import { NetworkTab, StorageTab } from './components/NetworkStorageTabs'
 import { SettingsTab } from './components/SettingsTab'
 
 type Tab = 'overview' | 'instances' | 'grabber' | 'network' | 'storage' | 'settings'
+type Theme = 'light' | 'dark'
+
+function useTheme(): [Theme, (t: Theme) => void] {
+  const [theme, setTheme] = useState<Theme>(() =>
+    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
+  )
+
+  const choose = useCallback((t: Theme) => {
+    const root = document.documentElement
+    root.classList.add('srf-theme-anim')
+    root.dataset.theme = t
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', t === 'dark' ? '#141310' : '#f3f1eb')
+    try {
+      localStorage.setItem('oci-pilot-theme', t)
+    } catch {}
+    window.setTimeout(() => root.classList.remove('srf-theme-anim'), 320)
+    setTheme(t)
+  }, [])
+
+  return [theme, choose]
+}
 
 export default function App() {
+  const [theme, setTheme] = useTheme()
   const [tab, setTab] = useState<Tab>('overview')
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null)
@@ -86,62 +112,105 @@ export default function App() {
     }
   }, [selectedAccountId, tab, loadAccountData])
 
+  const activeAccount = accounts.find((a) => a.id === selectedAccountId) ?? null
+
   const navItems: { id: Tab; label: string; icon: typeof Activity }[] = [
-    { id: 'overview', label: '总览与探活', icon: Activity },
+    { id: 'overview', label: '总览探活', icon: Activity },
     { id: 'instances', label: '实例管理', icon: Server },
     { id: 'grabber', label: '自动抢机', icon: Rocket },
-    { id: 'network', label: '网络与安全组', icon: Shield },
-    { id: 'storage', label: '存储与备份', icon: HardDrive },
-    { id: 'settings', label: '账号与通知', icon: Settings },
+    { id: 'network', label: '安全组', icon: Shield },
+    { id: 'storage', label: '存储备份', icon: HardDrive },
+    { id: 'settings', label: '账号通知', icon: Settings },
   ]
 
   return (
-    <div className="flex min-h-screen bg-slate-950 text-slate-100">
-      <aside className="w-64 shrink-0 border-r border-slate-800/80 bg-slate-900/50 p-4 flex flex-col justify-between">
-        <div className="space-y-6">
-          <div className="flex items-center gap-2.5 px-2 pt-1">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/30">
-              <Cloud className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="font-bold tracking-tight text-white">OCI Pilot</div>
-              <div className="text-[11px] text-slate-400">Rust + React 甲骨文控制面板</div>
-            </div>
+    <div className="min-h-screen">
+      <header className="srf-top">
+        <div className="srf-top-in">
+          <div className="srf-brand">
+            <span className="srf-logo">
+              <Cloud className="h-4 w-4" />
+            </span>
+            <span className="srf-name">OCI Pilot</span>
+            <span aria-hidden="true" className="srf-vr" />
+            <span className="srf-tag">Oracle Cloud Control Plane</span>
           </div>
 
-          <div>
-            <label className="px-2 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              当前账号
-            </label>
+          <div className="flex flex-wrap items-center gap-3">
             <select
               value={selectedAccountId || ''}
               onChange={(e) => setSelectedAccountId(e.target.value || null)}
-              className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+              className="srf-select"
+              style={{ width: 'auto', minWidth: 230, padding: '6px 10px' }}
             >
               {accounts.length === 0 && <option value="">未配置账号</option>}
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name} ({a.region})
+                  {a.tenancy_name || a.name}
+                  {a.user_email ? ` · ${a.user_email}` : ''} ({a.region})
                 </option>
               ))}
             </select>
+
+            <div role="group" aria-label="Theme" className="srf-seg">
+              <button
+                type="button"
+                aria-pressed={theme === 'light'}
+                onClick={() => setTheme('light')}
+              >
+                <Sun className="h-3.5 w-3.5" />
+                Day
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme === 'dark'}
+                onClick={() => setTheme('dark')}
+              >
+                <Moon className="h-3.5 w-3.5" />
+                Night
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="srf-main space-y-6">
+        <div className="srf-reveal flex flex-wrap items-end justify-between gap-4" style={{ '--i': 0 } as React.CSSProperties}>
+          <div>
+            <p className="srf-eyebrow">
+              {activeAccount
+                ? `${activeAccount.region}${activeAccount.user_email ? ` · ${activeAccount.user_email}` : ''}`
+                : 'Oracle Cloud Infrastructure'}
+            </p>
+            <h1 className="srf-h1">
+              {activeAccount ? activeAccount.tenancy_name || activeAccount.name : '未选择甲骨文租户'}
+            </h1>
+            <p className="srf-lede">
+              {activeAccount && audit ? (
+                <>
+                  当前租户共有 <b>{audit.total_instances}</b> 台实例（<b>{audit.running_instances}</b> 台运行中），
+                  已使用 <b>{audit.arm_ocpus_used}C / {audit.arm_memory_gb_used}G</b> ARM 免费额度与{' '}
+                  <b>{audit.boot_volume_gb_used} GB</b> 引导卷存储。
+                </>
+              ) : (
+                <>
+                  基于纯 Rust RSA-SHA256 签名引擎与 React 打造的甲骨文云全功能控制面板：支持一键抢机、换 IP、升降配、放通安全组与多账号探活。
+                </>
+              )}
+            </p>
           </div>
 
-          <nav className="space-y-1">
+          <nav role="group" aria-label="Sections" className="srf-seg overflow-x-auto">
             {navItems.map((item) => {
               const Icon = item.icon
-              const active = tab === item.id
               return (
                 <button
                   key={item.id}
+                  type="button"
+                  aria-pressed={tab === item.id}
                   onClick={() => setTab(item.id)}
-                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
-                    active
-                      ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
-                      : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200 border border-transparent'
-                  }`}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-3.5 w-3.5" />
                   {item.label}
                 </button>
               )
@@ -149,65 +218,57 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-[11px] text-slate-500">
-          OCI REST API v20160918
-          <br />
-          纯 Rust RSA-SHA256 签名引擎
-        </div>
-      </aside>
-
-      <main className="flex-1 overflow-y-auto p-6 lg:p-8">
-        <div className="mx-auto max-w-5xl">
-          {tab === 'overview' && (
-            <OverviewTab
-              accountId={selectedAccountId}
-              audit={audit}
-              loadingAudit={loading}
-              onRefreshAudit={() => selectedAccountId && loadAccountData(selectedAccountId, 'overview')}
-              onToast={showToast}
-            />
-          )}
-          {tab === 'instances' && (
-            <InstancesTab
-              accountId={selectedAccountId}
-              instances={instances}
-              loading={loading}
-              onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'instances')}
-              onToast={showToast}
-            />
-          )}
-          {tab === 'grabber' && <GrabberTab accountId={selectedAccountId} onToast={showToast} />}
-          {tab === 'network' && (
-            <NetworkTab
-              accountId={selectedAccountId}
-              securityLists={secLists}
-              loading={loading}
-              onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'network')}
-              onToast={showToast}
-            />
-          )}
-          {tab === 'storage' && (
-            <StorageTab
-              accountId={selectedAccountId}
-              volumes={volumes}
-              loading={loading}
-              onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'storage')}
-              onToast={showToast}
-            />
-          )}
-          {tab === 'settings' && (
-            <SettingsTab accounts={accounts} onReloadAccounts={loadAccounts} onToast={showToast} />
-          )}
-        </div>
+        {tab === 'overview' && (
+          <OverviewTab
+            accountId={selectedAccountId}
+            audit={audit}
+            loadingAudit={loading}
+            onRefreshAudit={() => selectedAccountId && loadAccountData(selectedAccountId, 'overview')}
+            onToast={showToast}
+          />
+        )}
+        {tab === 'instances' && (
+          <InstancesTab
+            accountId={selectedAccountId}
+            instances={instances}
+            loading={loading}
+            onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'instances')}
+            onToast={showToast}
+          />
+        )}
+        {tab === 'grabber' && <GrabberTab accountId={selectedAccountId} onToast={showToast} />}
+        {tab === 'network' && (
+          <NetworkTab
+            accountId={selectedAccountId}
+            securityLists={secLists}
+            loading={loading}
+            onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'network')}
+            onToast={showToast}
+          />
+        )}
+        {tab === 'storage' && (
+          <StorageTab
+            accountId={selectedAccountId}
+            volumes={volumes}
+            loading={loading}
+            onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'storage')}
+            onToast={showToast}
+          />
+        )}
+        {tab === 'settings' && (
+          <SettingsTab accounts={accounts} onReloadAccounts={loadAccounts} onToast={showToast} />
+        )}
       </main>
 
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-3 text-sm shadow-xl ${
-            toast.isErr
-              ? 'border-rose-700 bg-rose-950/95 text-rose-200'
-              : 'border-emerald-700 bg-emerald-950/95 text-emerald-200'
-          }`}
+          className="fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-3 text-sm font-medium"
+          style={{
+            background: 'var(--srf-raised)',
+            borderColor: toast.isErr ? 'var(--srf-bad)' : 'var(--srf-good)',
+            color: toast.isErr ? 'var(--srf-bad)' : 'var(--srf-good)',
+            boxShadow: 'var(--srf-tip-shadow)',
+          }}
         >
           {toast.msg}
         </div>

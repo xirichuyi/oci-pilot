@@ -76,178 +76,120 @@ export function GrabberTab({ accountId, onToast }: Props) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold text-white">自动抢机引擎</h2>
-        <p className="text-sm text-slate-400">自动轮询全部可用域（AD），智能防 429 退避，抢到后自动获取公网 IP 并推送 Telegram</p>
-      </div>
-
-      <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
-        <div className="flex flex-wrap gap-2">
-          {PRESETS.map((p) => (
-            <button
-              key={p.label}
-              onClick={() => {
-                setShape(p.shape)
-                setOcpus(p.ocpus)
-                setMem(p.mem)
-                setDisplayName(`oci-${p.ocpus}c${p.mem}g`)
-              }}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                shape === p.shape && ocpus === p.ocpus && mem === p.mem
-                  ? 'border-indigo-500 bg-indigo-600/20 text-indigo-300'
-                  : 'border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+      <section className="srf-card srf-pad srf-reveal space-y-5" style={{ '--i': 1 } as React.CSSProperties}>
+        <header className="srf-chead">
+          <div>
+            <h2 className="srf-ctitle">自动抢机引擎</h2>
+            <p className="srf-csub">自动轮询全部可用域（AD），智能防 429 退避，抢到后自动获取公网 IP 并推送通知</p>
+          </div>
+          <div role="group" className="srf-seg">
+            {PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                aria-pressed={shape === p.shape && ocpus === p.ocpus && mem === p.mem}
+                onClick={() => {
+                  setShape(p.shape)
+                  setOcpus(p.ocpus)
+                  setMem(p.mem)
+                  setDisplayName(`oci-${p.ocpus}c${p.mem}g`)
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </header>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
-            <label className="text-xs text-slate-400">实例名称</label>
-            <input
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>实例名称</label>
+            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="srf-input mt-1" />
           </div>
           <div>
-            <label className="text-xs text-slate-400">系统镜像</label>
-            <select
-              value={osFilter}
-              onChange={(e) => setOsFilter(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            >
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>系统镜像</label>
+            <select value={osFilter} onChange={(e) => setOsFilter(e.target.value)} className="srf-select mt-1">
               <option value="Canonical Ubuntu">Canonical Ubuntu (推荐)</option>
               <option value="Oracle Linux">Oracle Linux</option>
               <option value="Rocky Linux">Rocky Linux</option>
             </select>
           </div>
           <div>
-            <label className="text-xs text-slate-400">重试间隔 (秒，建议 ≥ 35)</label>
-            <input
-              type="number"
-              min={10}
-              value={interval}
-              onChange={(e) => setIntervalSec(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>重试间隔 (秒，建议 ≥ 35)</label>
+            <input type="number" min={10} value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))} className="srf-input mt-1" />
           </div>
           <div>
-            <label className="text-xs text-slate-400">OCPU 核数</label>
-            <input
-              type="number"
-              min={1}
-              max={4}
-              value={ocpus}
-              onChange={(e) => setOcpus(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>OCPU 核数</label>
+            <input type="number" min={1} max={4} value={ocpus} onChange={(e) => setOcpus(Number(e.target.value))} className="srf-input mt-1" />
           </div>
           <div>
-            <label className="text-xs text-slate-400">内存 (GB)</label>
-            <input
-              type="number"
-              min={1}
-              max={24}
-              value={mem}
-              onChange={(e) => setMem(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>内存 (GB)</label>
+            <input type="number" min={1} max={24} value={mem} onChange={(e) => setMem(Number(e.target.value))} className="srf-input mt-1" />
           </div>
           <div>
-            <label className="text-xs text-slate-400">引导卷容量 (GB)</label>
-            <input
-              type="number"
-              min={50}
-              max={200}
-              value={disk}
-              onChange={(e) => setDisk(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>引导卷容量 (GB)</label>
+            <input type="number" min={50} max={200} value={disk} onChange={(e) => setDisk(Number(e.target.value))} className="srf-input mt-1" />
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label className="text-xs text-slate-400">SSH 公钥（留空则使用账号默认公钥）</label>
-            <input
-              value={sshKey}
-              onChange={(e) => setSshKey(e.target.value)}
-              placeholder="ssh-ed25519 AAAA..."
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>SSH 公钥（留空则使用账号默认公钥）</label>
+            <input value={sshKey} onChange={(e) => setSshKey(e.target.value)} placeholder="ssh-ed25519 AAAA..." className="srf-input mt-1 font-mono text-xs" />
           </div>
           <div>
-            <label className="text-xs text-slate-400">Cloud-init 开机脚本（可选）</label>
-            <input
-              value={cloudInit}
-              onChange={(e) => setCloudInit(e.target.value)}
-              placeholder="#!/bin/bash ..."
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
-            />
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>Cloud-init 开机脚本（可选）</label>
+            <input value={cloudInit} onChange={(e) => setCloudInit(e.target.value)} placeholder="#!/bin/bash ..." className="srf-input mt-1 font-mono text-xs" />
           </div>
         </div>
 
         <div className="flex justify-end">
-          <button
-            onClick={startGrab}
-            disabled={starting || !accountId}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
+          <button onClick={startGrab} disabled={starting || !accountId} className="srf-btn srf-btn-primary">
             {starting ? <Play className="h-4 w-4 animate-pulse" /> : <Rocket className="h-4 w-4" />}
             启动后台抢机
           </button>
         </div>
-      </div>
+      </section>
 
-      <div className="space-y-3">
-        <h3 className="text-sm font-medium text-slate-300">抢机任务列表（每 4 秒自动刷新）</h3>
+      <section className="space-y-3">
+        <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--srf-ink-3)' }}>
+          抢机任务列表（每 4 秒自动刷新）
+        </h3>
         {jobs.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center text-sm text-slate-500">
-            暂无抢机任务
+          <div className="srf-card srf-pad text-center text-sm" style={{ color: 'var(--srf-ink-3)' }}>
+            暂无运行中的面板抢机任务
           </div>
         ) : (
           jobs.map((job) => (
-            <div key={job.id} className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+            <div key={job.id} className="srf-card srf-pad space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <span className="font-semibold text-white">{job.display_name}</span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
-                    {job.account_name} · {job.region}
-                  </span>
-                  <span className="font-mono text-xs text-indigo-300">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-semibold">{job.display_name}</span>
+                  <span className="srf-badge">{job.account_name} · {job.region}</span>
+                  <span className="font-mono text-xs" style={{ color: 'var(--srf-accent)' }}>
                     {job.shape} ({job.ocpus}C/{job.memory_in_gbs}G)
                   </span>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      job.status === 'SUCCEEDED'
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : job.status === 'RUNNING'
-                          ? 'bg-sky-500/20 text-sky-400'
-                          : 'bg-slate-700 text-slate-300'
-                    }`}
-                  >
+                  <span className={`srf-badge ${job.status === 'SUCCEEDED' ? 'good' : job.status === 'RUNNING' ? 'warn' : ''}`}>
+                    <span className={`srf-dot ${job.status === 'SUCCEEDED' ? 'good' : job.status === 'RUNNING' ? 'warn' : ''}`} />
                     {job.status} · 第 {job.attempts} 次
                   </span>
                 </div>
                 {job.status === 'RUNNING' && (
-                  <button
-                    onClick={() => stopJob(job.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-1 text-xs text-rose-300 hover:bg-rose-900/60"
-                  >
+                  <button onClick={() => stopJob(job.id)} className="srf-btn srf-btn-danger srf-btn-sm">
                     <Square className="h-3 w-3" /> 停止
                   </button>
                 )}
               </div>
               {job.public_ip && (
-                <div className="rounded-lg bg-emerald-950/50 border border-emerald-800 px-3 py-2 text-xs text-emerald-300">
-                  🎉 抢机成功！公网 IP: <code className="font-mono font-bold">{job.public_ip}</code>
+                <div className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--srf-good)', background: 'var(--srf-good-soft)', color: 'var(--srf-good)' }}>
+                  抢机成功！公网 IP: <code className="font-mono font-bold">{job.public_ip}</code>
                 </div>
               )}
-              <div className="max-h-40 overflow-y-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-400 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 mb-1">
+              <div
+                className="max-h-40 overflow-y-auto rounded-lg border p-3 font-mono text-xs space-y-1"
+                style={{ borderColor: 'var(--srf-line)', background: 'var(--srf-well)', color: 'var(--srf-ink-2)' }}
+              >
+                <div className="mb-1 flex items-center gap-1.5" style={{ color: 'var(--srf-ink-3)' }}>
                   <Terminal className="h-3.5 w-3.5" /> 实时日志
                 </div>
                 {job.logs.slice(-12).map((line, i) => (
@@ -257,7 +199,7 @@ export function GrabberTab({ accountId, onToast }: Props) {
             </div>
           ))
         )}
-      </div>
+      </section>
     </div>
   )
 }
