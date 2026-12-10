@@ -128,7 +128,7 @@ pub async fn list_instances_enriched(client: &OciClient) -> Result<Vec<InstanceI
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            region: client.account.region.clone(),
+            region: client.region.clone(),
             time_created: inst
                 .get("timeCreated")
                 .and_then(Value::as_str)
@@ -381,4 +381,98 @@ pub async fn reinstall_instance_os(
         "newBootVolumeId": new_bv_id,
         "message": "已创建新系统引导卷，后台正在执行关机 → 更换引导卷 → 开机（保留原公网 IP）"
     }))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateInstanceReq {
+    pub display_name: String,
+    pub availability_domain: String,
+    pub shape: String,
+    #[serde(default)]
+    pub ocpus: Option<f64>,
+    #[serde(default)]
+    pub memory_in_gbs: Option<f64>,
+    pub image_id: String,
+    #[serde(default)]
+    pub subnet_id: Option<String>,
+    #[serde(default = "d_bv")]
+    pub boot_volume_gb: i64,
+    #[serde(default)]
+    pub boot_volume_vpus_per_gb: Option<i64>,
+    #[serde(default)]
+    pub ssh_public_key: Option<String>,
+    #[serde(default)]
+    pub cloud_init_script: Option<String>,
+    #[serde(default = "d_true")]
+    pub assign_public_ip: bool,
+}
+fn d_bv() -> i64 {
+    50
+}
+fn d_true() -> bool {
+    true
+}
+
+/// Single launch attempt. On capacity errors the caller should suggest the grabber.
+pub async fn create_instance(client: &OciClient, req: &CreateInstanceReq, default_ssh: Option<&str>) -> Result<Value> {
+    use base64::Engine as _;
+    let subnet_id = match req.subnet_id.clone().filter(|s| !s.trim().is_empty()) {
+        Some(s) => s,
+        None => crate::oci::network::list_subnets(client)
+            .await?
+            .into_iter()
+            .find(|s| !s.prohibit_public_ip)
+            .ok_or_else(|| anyhow::anyhow!("该区域没有公有子网，请先初始化网络"))?
+            .id,
+    };
+    let mut metadata = serde_json::Map::new();
+    if let Some(k) = req.ssh_public_key.as_deref().filter(|s| !s.trim().is_empty()).or(default_ssh) {
+        metadata.insert("ssh_authorized_keys".into(), json!(k.trim()));
+    }
+    if let Some(sc) = req.cloud_init_script.as_deref().filter(|s| !s.trim().is_empty()) {
+        metadata.insert("user_data".into(), json!(base64::engine::general_purpose::STANDARD.encode(sc.as_bytes())));
+    }
+    let mut source = json!({ "sourceType": "image", "imageId": req.image_id, "bootVolumeSizeInGBs": req.boot_volume_gb.max(47) });
+    if let Some(v) = req.boot_volume_vpus_per_gb {
+        source["bootVolumeVpusPerGB"] = json!(v);
+    }
+    let mut payload = json!({
+        "availabilityDomain": req.availability_domain,
+        "compartmentId": client.compartment_id(),
+        "displayName": req.display_name,
+        "shape": req.shape,
+        "createVnicDetails": { "subnetId": subnet_id, "assignPublicIp": req.assign_public_ip },
+        "sourceDetails": source,
+        "metadata": metadata,
+    });
+    if req.shape.contains("Flex") {
+        payload["shapeConfig"] = json!({ "ocpus": req.ocpus.unwrap_or(1.0), "memoryInGBs": req.memory_in_gbs.unwrap_or(6.0) });
+    }
+    let resp = launch_instance_raw(client, &payload).await?;
+    if !resp.ok {
+        let msg = resp.body.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+        let hint = if msg.to_ascii_lowercase().contains("capacity") { "（资源不足，建议改用抢机任务持续重试）" } else { "" };
+        anyhow::bail!("创建失败 HTTP {}: {}{}", resp.status, msg, hint);
+    }
+    Ok(resp.body)
+}
+
+/// OS names available for a shape in this region (for the create wizard).
+pub async fn list_operating_systems(client: &OciClient, shape: &str) -> Result<Vec<String>> {
+    let path = format!(
+        "/20160918/images?compartmentId={}&shape={}&sortBy=TIMECREATED&sortOrder=DESC&limit=200",
+        client.compartment_id(),
+        shape
+    );
+    let v = client.get(&client.iaas_host(), &path).await?;
+    let mut os: Vec<String> = v
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|i| i.get("operatingSystem").and_then(Value::as_str).map(String::from))
+        .collect();
+    os.sort();
+    os.dedup();
+    Ok(os)
 }

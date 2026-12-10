@@ -1,5 +1,11 @@
 mod api;
 mod config;
+mod api_ext;
+mod automation;
+mod crypto;
+mod ddns;
+mod tgbot;
+mod tasks;
 mod grabber;
 mod notify;
 mod oci;
@@ -128,6 +134,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    crypto::init_master_key()?;
     let cfg_path = default_config_path();
 
     match cli.command {
@@ -255,6 +262,10 @@ async fn main() -> Result<()> {
                         subnet_id: None,
                         ssh_public_key: None,
                         cloud_init_script: None,
+                        jitter_sec: 10,
+                        region: None,
+                        availability_domains: vec![],
+                        fallback: vec![],
                     },
                 )
                 .await?;

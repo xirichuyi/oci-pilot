@@ -1,0 +1,400 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Activity, ExternalLink, Pencil, Plus, RefreshCw, Rocket, Server, Shield, Trash2, Users } from 'lucide-react'
+import { AccountSummary, api, FreeTierAudit, HealthReport } from '../../api'
+import { useApp } from '../../app/store'
+import { fmtAgo, STATE_LABEL, stateTone } from '../../lib/format'
+import { errMsg, useNow } from '../../lib/hooks'
+import { href, navigate, Route, setQuery } from '../../lib/router'
+import { Badge, BulkBar, Copyable, EmptyState, FilterGroup, FilterPanel, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
+import { Column, DataTable } from '../../ui/DataTable'
+import { MenuItem } from '../../ui/Menu'
+import { ConfirmDialog } from '../../ui/overlay'
+import { useToast } from '../../ui/toast'
+import { CreateGrabDrawer } from '../grabber/CreateGrabDrawer'
+import { ImportDrawer } from './ImportDrawer'
+import { EditAccountDrawer } from './EditAccountDrawer'
+
+interface Row {
+  account: AccountSummary
+  health?: HealthReport
+  audit?: FreeTierAudit | null
+}
+
+const armFree = (a?: FreeTierAudit | null) => (a ? Math.max(0, a.arm_ocpus_limit - a.arm_ocpus_used) : null)
+
+export function AccountsPage({ route }: { route: Route }) {
+  const app = useApp()
+  const toast = useToast()
+  const now = useNow(15000)
+  const q = route.query.get('q') ?? ''
+  const importOpen = route.query.get('import') === '1'
+  const [status, setStatus] = useState<string[]>(() => (route.query.get('status') === 'issue' ? ['ISSUE'] : []))
+  const [types, setTypes] = useState<string[]>([])
+  const [quota, setQuota] = useState<string[]>(() => (route.query.get('quota') ? [route.query.get('quota')!] : []))
+  const [regions, setRegions] = useState<string[]>([])
+  const [selected, setSelected] = useState<string[]>([])
+  const [grabIds, setGrabIds] = useState<string[] | null>(null)
+  const [openPorts, setOpenPorts] = useState<string[] | null>(null)
+  const [remove, setRemove] = useState<AccountSummary | null>(null)
+  const [edit, setEdit] = useState<AccountSummary | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!app.fleet && !app.fleetLoading) app.reloadFleet(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const rows = useMemo<Row[]>(() => {
+    const byId = new Map(app.fleet?.accounts.map((f) => [f.account.id, f]) ?? [])
+    return app.accounts.map((a) => ({ account: a, health: app.health[a.id] ?? byId.get(a.id)?.health, audit: byId.get(a.id)?.audit }))
+  }, [app.accounts, app.fleet, app.health])
+
+  const filtered = useMemo(() => {
+    const term = q.trim().toLowerCase()
+    return rows.filter(({ account: a, health: h, audit }) => {
+      if (status.length) {
+        const s = h?.status ?? 'UNKNOWN'
+        const ok = status.some((x) => (x === 'ISSUE' ? h && s !== 'ALIVE' : x === s))
+        if (!ok) return false
+      }
+      if (regions.length && !regions.includes(a.region)) return false
+      if (types.length && !types.includes(a.account_type ?? 'UNKNOWN')) return false
+      if (quota.includes('arm') && !((armFree(audit) ?? 0) >= 1)) return false
+      if (quota.includes('storage') && !(audit && audit.boot_volume_gb_used >= 180)) return false
+      if (quota.includes('orphan') && !(audit && audit.orphaned_volumes_count > 0)) return false
+      return !term || `${a.tenancy_name ?? ''} ${a.name} ${a.user_email ?? ''} ${a.region} ${a.fingerprint}`.toLowerCase().includes(term)
+    })
+  }, [rows, q, status, regions, quota, types])
+
+  const probe = async (ids: string[]) => {
+    setBusy(true)
+    const res = await Promise.allSettled(ids.map((id) => api.healthOne(id)))
+    const ok = res.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+    app.mergeHealth(ok)
+    const alive = ok.filter((r) => r.status === 'ALIVE').length
+    toast(`探活完成：${alive} / ${ids.length} 个账号正常`, { isErr: alive < ids.length })
+    setBusy(false)
+  }
+
+  const sync = async (a: AccountSummary) => {
+    try {
+      const u = await api.syncAccount(a.id)
+      toast(`已同步：${u.tenancy_name || '—'} · ${u.user_email || '—'}`)
+      app.reloadAccounts()
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    }
+  }
+
+  const doOpenPorts = async () => {
+    if (!openPorts) return
+    setBusy(true)
+    try {
+      const res = await api.fleetBatchOpenPorts(openPorts)
+      const ok = res.results.filter((r) => r.ok).length
+      toast(`已放通 ${ok} / ${res.results.length} 个账号的安全列表`, { isErr: ok < res.results.length })
+      setOpenPorts(null)
+      setSelected([])
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doRemove = async () => {
+    if (!remove) return
+    setBusy(true)
+    try {
+      await api.deleteAccount(remove.id)
+      toast(`已移除「${remove.tenancy_name || remove.name}」`)
+      setRemove(null)
+      if (app.scope === remove.id) app.setScope('ALL')
+      app.reloadAccounts()
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const viewInstances = (id: string) => {
+    app.setScope(id)
+    navigate('/compute/instances')
+  }
+
+  const menu = ({ account: a }: Row): MenuItem[] => [
+    { label: '查看详情', icon: ExternalLink, onSelect: () => navigate(`/identity/accounts/${encodeURIComponent(a.id)}`) },
+    { label: '查看实例', icon: Server, onSelect: () => viewInstances(a.id) },
+    { label: '编辑（代理、公钥…）', icon: Pencil, onSelect: () => setEdit(a) },
+    'sep',
+    { label: '创建抢机任务', icon: Rocket, onSelect: () => setGrabIds([a.id]) },
+    { label: '放通全部端口', icon: Shield, onSelect: () => setOpenPorts([a.id]) },
+    { label: '探活', icon: Activity, onSelect: () => probe([a.id]) },
+    { label: '同步租户名与邮箱', icon: RefreshCw, onSelect: () => sync(a) },
+    'sep',
+    { label: '移除账号', icon: Trash2, danger: true, onSelect: () => setRemove(a) },
+  ]
+
+  const columns: Column<Row>[] = [
+    {
+      id: 'name',
+      header: '账号',
+      lock: true,
+      sortValue: (r) => r.account.tenancy_name || r.account.name,
+      cell: ({ account: a }) => (
+        <div className="min-w-0">
+          <a className="link block max-w-[240px] truncate" href={href(`/identity/accounts/${encodeURIComponent(a.id)}`)}>
+            {a.tenancy_name || a.name}
+          </a>
+          <span className="block max-w-[240px] truncate text-[12px] text-ink-3">{a.user_email || a.name}</span>
+        </div>
+      ),
+    },
+    {
+      id: 'type',
+      header: '类型',
+      sortValue: (r) => r.account.account_type ?? 'Z',
+      cell: ({ account: a }) => (
+        <span className="flex items-center gap-1">
+          {a.account_type === 'FREE' ? <Badge tone="good">永久免费</Badge> : a.account_type === 'PAID' ? <Badge tone="info">试用/付费</Badge> : <Badge>未知</Badge>}
+          {a.proxy && <Badge>代理</Badge>}
+        </span>
+      ),
+    },
+    {
+      id: 'health',
+      header: '状态',
+      sortValue: (r) => r.health?.status ?? 'ZZ',
+      cell: ({ health: h }) =>
+        h ? (
+          <span className="flex items-center gap-2" title={h.message}>
+            <StateBadge state={h.status} />
+            <span className="mono text-[11px] text-ink-3">{h.latency_ms}ms</span>
+          </span>
+        ) : (
+          <span className="text-ink-3">未检测</span>
+        ),
+    },
+    {
+      id: 'region',
+      header: '区域',
+      sortValue: (r) => r.account.region,
+      cell: ({ account: a }) => (
+        <span className="text-ink-2" title={a.subscribed_regions?.join('\n')}>
+          {a.home_region || a.region}
+          {(a.subscribed_regions?.length ?? 0) > 1 && <span className="ml-1 text-[12px] text-ink-3">+{a.subscribed_regions.length - 1}</span>}
+        </span>
+      ),
+    },
+    {
+      id: 'instances',
+      header: '实例',
+      align: 'right',
+      sortValue: (r) => r.audit?.total_instances ?? -1,
+      cell: ({ account: a, audit }) =>
+        audit ? (
+          <button type="button" className="hover:text-accent hover:underline" onClick={() => viewInstances(a.id)} title="运行中 / 全部">
+            <b>{audit.running_instances}</b>
+            <span className="text-ink-3"> / {audit.total_instances}</span>
+          </button>
+        ) : (
+          <span className="text-ink-3">—</span>
+        ),
+    },
+    {
+      id: 'arm',
+      header: 'ARM 剩余',
+      align: 'right',
+      sortValue: (r) => armFree(r.audit) ?? -1,
+      cell: ({ audit }) =>
+        audit ? (
+          <span className={`mono ${armFree(audit)! > 0 ? 'text-good' : 'text-ink-3'}`}>
+            {armFree(audit)}C / {Math.max(0, audit.arm_memory_gb_limit - audit.arm_memory_gb_used)}G
+          </span>
+        ) : (
+          <span className="text-ink-3">—</span>
+        ),
+    },
+    {
+      id: 'storage',
+      header: '引导卷',
+      sortValue: (r) => r.audit?.boot_volume_gb_used ?? -1,
+      cell: ({ audit }) => {
+        if (!audit) return <span className="text-ink-3">—</span>
+        const pct = Math.min(1, audit.boot_volume_gb_used / audit.boot_volume_gb_limit)
+        return (
+          <div className="w-[120px]">
+            <div className="flex justify-between text-[12px]">
+              <span>{audit.boot_volume_gb_used} GB</span>
+              {audit.orphaned_volumes_count > 0 && <span className="text-warn">孤立 {audit.orphaned_volumes_count}</span>}
+            </div>
+            <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface-3">
+              <div className={`h-full ${pct >= 0.9 ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${pct * 100}%` }} />
+            </div>
+          </div>
+        )
+      },
+    },
+    { id: 'fingerprint', header: '密钥指纹', hidden: true, cell: (r) => <Copyable value={r.account.fingerprint} label="指纹" truncate={20} /> },
+    { id: 'tenancy', header: '租户 OCID', hidden: true, cell: (r) => <Copyable value={r.account.tenancy} label="租户 OCID" truncate={20} /> },
+  ]
+
+  const healthOpts = ['ALIVE', 'AUTH_FAILED', 'RATE_LIMITED', 'ERROR']
+    .map((s) => ({ id: s, label: STATE_LABEL[s], count: rows.filter((r) => r.health?.status === s).length, tone: stateTone(s) }))
+    .filter((o) => o.count > 0)
+  const unknown = rows.filter((r) => !r.health).length
+  const regionOpts = Array.from(new Set(rows.map((r) => r.account.region)))
+    .sort()
+    .map((id) => ({ id, label: id, count: rows.filter((r) => r.account.region === id).length }))
+
+  return (
+    <>
+      <PageHeader
+        icon={Users}
+        title="租户账号"
+        description={
+          <>
+            已导入 {app.accounts.length} 个甲骨文云账号。
+            {app.fleetAt && <span> 健康和额度数据更新于 {fmtAgo(new Date(app.fleetAt).toISOString(), now)}。</span>}
+          </>
+        }
+        actions={
+          <>
+            <button className="btn" onClick={() => app.reloadFleet()} disabled={app.fleetLoading}>
+              <RefreshCw className={app.fleetLoading ? 'animate-spin' : ''} /> {app.fleetLoading ? '巡检中…' : '巡检全部'}
+            </button>
+            <button className="btn btn-primary" onClick={() => setQuery({ import: '1' })}>
+              <Plus /> 导入账号
+            </button>
+          </>
+        }
+      />
+
+      {app.accountsLoaded && app.accounts.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="还没有导入账号"
+          action={
+            <button className="btn btn-primary" onClick={() => setQuery({ import: '1' })}>
+              <Plus /> 导入账号
+            </button>
+          }
+        >
+          支持单个导入，或一次拖入多个配置文件和私钥批量导入。
+        </EmptyState>
+      ) : (
+        <div className="flex flex-col gap-4 lg:flex-row">
+          <FilterPanel
+            active={status.length + regions.length + quota.length + types.length > 0}
+            onReset={() => {
+              setTypes([])
+              setStatus([])
+              setRegions([])
+              setQuota([])
+            }}
+          >
+            <FilterGroup
+              title="状态"
+              value={status}
+              onChange={setStatus}
+              options={[
+                ...healthOpts,
+                ...(healthOpts.some((o) => o.id !== 'ALIVE') ? [{ id: 'ISSUE', label: '全部异常', count: rows.filter((r) => r.health && r.health.status !== 'ALIVE').length, tone: 'bad' as const }] : []),
+                ...(unknown ? [{ id: 'UNKNOWN', label: '未检测', count: unknown }] : []),
+              ]}
+            />
+            <FilterGroup
+              title="额度"
+              value={quota}
+              onChange={setQuota}
+              options={[
+                { id: 'arm', label: '有 ARM 剩余', count: rows.filter((r) => (armFree(r.audit) ?? 0) >= 1).length },
+                { id: 'storage', label: '存储接近上限', count: rows.filter((r) => r.audit && r.audit.boot_volume_gb_used >= 180).length },
+                { id: 'orphan', label: '有孤立卷', count: rows.filter((r) => r.audit && r.audit.orphaned_volumes_count > 0).length },
+              ]}
+            />
+            <FilterGroup
+              title="账号类型"
+              value={types}
+              onChange={setTypes}
+              options={[
+                { id: 'FREE', label: '永久免费', count: rows.filter((r) => r.account.account_type === 'FREE').length },
+                { id: 'PAID', label: '试用/付费', count: rows.filter((r) => r.account.account_type === 'PAID').length },
+                { id: 'UNKNOWN', label: '未知', count: rows.filter((r) => !r.account.account_type || r.account.account_type === 'UNKNOWN').length },
+              ].filter((o) => o.count > 0)}
+            />
+            <FilterGroup title="区域" value={regions} onChange={setRegions} options={regionOpts} />
+          </FilterPanel>
+
+          <div className="min-w-0 flex-1">
+            <DataTable
+              storageKey="accounts"
+              rows={filtered}
+              columns={columns}
+              rowKey={(r) => r.account.id}
+              loading={!app.accountsLoaded}
+              selectable
+              selected={selected}
+              onSelect={setSelected}
+              rowMenu={menu}
+              defaultSort={{ id: 'name', dir: 1 }}
+              toolbar={
+                <>
+                  <SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="租户、邮箱、区域、指纹…" width={240} />
+                  <BulkBar count={selected.length} onClear={() => setSelected([])}>
+                    <button className="btn btn-sm" onClick={() => setGrabIds(selected)}>
+                      <Rocket /> 抢机
+                    </button>
+                    <button className="btn btn-sm" onClick={() => setOpenPorts(selected)}>
+                      <Shield /> 放通端口
+                    </button>
+                    <button className="btn btn-sm" disabled={busy} onClick={() => probe(selected)}>
+                      <Activity /> 探活
+                    </button>
+                  </BulkBar>
+                </>
+              }
+            />
+          </div>
+        </div>
+      )}
+
+      <ImportDrawer
+        open={importOpen}
+        onClose={() => setQuery({ import: null })}
+        onImported={() => {
+          app.reloadAccounts()
+          app.reloadFleet(true)
+        }}
+      />
+      <EditAccountDrawer account={edit} onClose={() => setEdit(null)} />
+      <CreateGrabDrawer open={Boolean(grabIds)} initialIds={grabIds ?? undefined} onClose={() => setGrabIds(null)} onCreated={() => navigate('/compute/grabber')} />
+
+      <ConfirmDialog
+        open={Boolean(openPorts)}
+        title="放通全部端口"
+        description={openPorts && `${openPorts.length} 个账号下的全部安全列表`}
+        confirmLabel="确认放通"
+        busy={busy}
+        onClose={() => setOpenPorts(null)}
+        onConfirm={doOpenPorts}
+      >
+        <p className="text-ink-2">将对每个安全列表写入 0.0.0.0/0 全协议的入站和出站规则。适合新账号快速放行。</p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(remove)}
+        tone="danger"
+        title="移除账号"
+        description={remove ? remove.tenancy_name || remove.name : undefined}
+        confirmLabel="移除"
+        busy={busy}
+        onClose={() => setRemove(null)}
+        onConfirm={doRemove}
+      >
+        <p className="text-ink-2">只删除本面板保存的 API 配置，不影响云端账号和正在运行的实例。</p>
+      </ConfirmDialog>
+    </>
+  )
+}
