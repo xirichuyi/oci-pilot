@@ -5,6 +5,7 @@ import { useApp } from '../../app/store'
 import { errMsg, useAsync } from '../../lib/hooks'
 import { href } from '../../lib/router'
 import { ErrorBanner, Field, PageHeader, Section } from '../../ui/bits'
+import { Select } from '../../ui/Select'
 import { useToast } from '../../ui/toast'
 import { instPath } from '../instances/actions'
 
@@ -17,12 +18,20 @@ export function TrafficPage() {
   const fe = useAsync(() => api2.fleetEgress(), [])
   const g = useAsync(() => api2.getEgressGuard(), [])
   const [guard, setGuard] = useState<EgressGuard | null>(null)
+  const [accFilter, setAccFilter] = useState('ALL')
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     if (g.data) setGuard(g.data)
   }, [g.data])
 
-  const rows = useMemo(() => (fe.data ?? []).filter((a) => app.scope === 'ALL' || a.account_id === app.scope), [fe.data, app.scope])
+  const scopedRows = useMemo(
+    () => (fe.data ?? []).filter((a) => app.scopedIds.includes(a.account_id)),
+    [fe.data, app.scopedIds],
+  )
+  const rows = useMemo(
+    () => (accFilter === 'ALL' ? scopedRows : scopedRows.filter((a) => a.account_id === accFilter)),
+    [scopedRows, accFilter],
+  )
   const total = rows.reduce((s, a) => s + a.total_bytes, 0)
   const monthStart = rows.flatMap((a) => a.regions)[0]?.month_start
   const dirty = guard && g.data && JSON.stringify(guard) !== JSON.stringify(g.data)
@@ -34,9 +43,21 @@ export function TrafficPage() {
         title="流量"
         description={`本月（${monthStart ? monthStart.slice(0, 10) : '月初'} 起，UTC）各账号的出站流量。Always Free 每账号每月 ${FREE_TB} TB 免费出站，超出按量计费；数据来自云监控，约有数小时延迟。`}
         actions={
-          <button className="btn" onClick={() => fe.reload()} disabled={fe.loading}>
-            <RefreshCw className={fe.loading ? 'animate-spin' : ''} /> 刷新
-          </button>
+          <>
+            {scopedRows.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({scopedRows.length})</option>
+                {scopedRows.map((a) => (
+                  <option key={a.account_id} value={a.account_id}>
+                    {a.account_name}
+                  </option>
+                ))}
+              </Select>
+            )}
+            <button className="btn" onClick={() => fe.reload()} disabled={fe.loading}>
+              <RefreshCw className={fe.loading ? 'animate-spin' : ''} /> 刷新
+            </button>
+          </>
         }
       />
       {fe.error && <ErrorBanner error={fe.error} onRetry={() => fe.reload()} />}

@@ -11,10 +11,11 @@ interface AppState {
   reloadAccounts: () => Promise<void>
   accountName: (id: string) => string
 
-  /** 'ALL' or an account id — the console-wide scope, like OCI's compartment picker. */
+  /** 'ALL', 'GROUP:<name>', or an account id — the console-wide scope. */
   scope: string
   setScope: (id: string) => void
   scopedIds: string[]
+  groups: { name: string; count: number }[]
 
   health: Record<string, HealthReport>
   mergeHealth: (reports: HealthReport[]) => void
@@ -70,7 +71,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const list = await api.listAccounts()
       setAccounts(list)
-      setScopeRaw((prev) => (prev === 'ALL' || list.some((a) => a.id === prev) ? prev : 'ALL'))
+      setScopeRaw((prev) => {
+        if (prev === 'ALL') return prev
+        if (prev.startsWith('GROUP:')) {
+          const g = prev.slice(6)
+          return list.some((a) => (a.group || '').trim() === g) ? prev : 'ALL'
+        }
+        return list.some((a) => a.id === prev) ? prev : 'ALL'
+      })
     } catch (e) {
       toast(errMsg(e), { isErr: true })
     } finally {
@@ -122,7 +130,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [accounts],
   )
 
-  const scopedIds = useMemo(() => (scope === 'ALL' ? accounts.map((a) => a.id) : [scope]), [scope, accounts])
+  const groups = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const a of accounts) {
+      const g = (a.group || '').trim()
+      if (g) map.set(g, (map.get(g) ?? 0) + 1)
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, count]) => ({ name, count }))
+  }, [accounts])
+
+  const scopedIds = useMemo(() => {
+    if (scope === 'ALL') return accounts.map((a) => a.id)
+    if (scope.startsWith('GROUP:')) {
+      const g = scope.slice(6)
+      return accounts.filter((a) => (a.group || '').trim() === g).map((a) => a.id)
+    }
+    return [scope]
+  }, [scope, accounts])
 
   const value: AppState = {
     accounts,
@@ -132,6 +158,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     scope,
     setScope: setScopeRaw,
     scopedIds,
+    groups,
     health,
     mergeHealth,
     fleet,

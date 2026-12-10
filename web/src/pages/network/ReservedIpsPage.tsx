@@ -3,9 +3,9 @@ import { Copy, Globe, Link2, Plus, RefreshCw, Trash2, Unlink } from 'lucide-reac
 import { api, InstanceInfo, PublicIpInfo } from '../../api'
 import { useApp } from '../../app/store'
 import { fmtTime } from '../../lib/format'
-import { copyText, errMsg, fanout, useAsync } from '../../lib/hooks'
+import { copyText, errMsg, useFanout } from '../../lib/hooks'
 import { href, Route, setQuery } from '../../lib/router'
-import { Badge, EmptyState, ErrorBanner, Field, FilterGroup, FilterPanel, PageHeader, SearchInput } from '../../ui/bits'
+import { Badge, EmptyState, ErrorsBanner, Field, FilterGroup, FilterPanel, LoadProgress, PageHeader, SearchInput } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
@@ -20,6 +20,7 @@ export function ReservedIpsPage({ route }: { route: Route }) {
   const q = route.query.get('q') ?? ''
   const [status, setStatus] = useState<string[]>([])
   const [regions, setRegions] = useState<string[]>([])
+  const [accFilter, setAccFilter] = useState('ALL')
   const [create, setCreate] = useState(false)
   const [bind, setBind] = useState<Row | null>(null)
   const [unbind, setUnbind] = useState<Row | null>(null)
@@ -28,24 +29,24 @@ export function ReservedIpsPage({ route }: { route: Route }) {
   const [busy, setBusy] = useState(false)
 
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api.listPublicIps(id)), [ids.join(',')])
-  const rows = useMemo(() => data?.rows ?? [], [data])
+  const { rows, errors, loading, progress, reload } = useFanout('public-ips', ids, (id) => api.listPublicIps(id))
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase()
     return rows.filter((r) => {
+      if (accFilter !== 'ALL' && r.account_id !== accFilter) return false
       if (status.length && !status.includes(r.assigned_instance_id ? 'bound' : 'free')) return false
       if (regions.length && !regions.includes(r.region)) return false
       return !term || `${r.ip_address} ${r.display_name} ${r.assigned_instance_name ?? ''} ${app.accountName(r.account_id)}`.toLowerCase().includes(term)
     })
-  }, [rows, q, status, regions, app])
+  }, [rows, q, accFilter, status, regions, app])
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true)
     try {
       await fn()
       toast(ok)
-      reload(true)
+      reload()
       return true
     } catch (e) {
       toast(errMsg(e), { isErr: true })
@@ -82,7 +83,7 @@ export function ReservedIpsPage({ route }: { route: Route }) {
         ),
     },
     { id: 'region', header: '区域', sortValue: (r) => r.region, cell: (r) => <span className="text-ink-2">{r.region}</span> },
-    { id: 'account', header: '账号', hidden: app.scope !== 'ALL', sortValue: (r) => app.accountName(r.account_id), cell: (r) => app.accountName(r.account_id) },
+    { id: 'account', header: '账号', hidden: ids.length <= 1, sortValue: (r) => app.accountName(r.account_id), cell: (r) => app.accountName(r.account_id) },
     { id: 'state', header: '状态', hidden: true, cell: (r) => r.lifecycle_state },
     { id: 'created', header: '创建时间', sortValue: (r) => r.time_created, cell: (r) => <span className="text-ink-2">{fmtTime(r.time_created)}</span> },
   ]
@@ -95,6 +96,16 @@ export function ReservedIpsPage({ route }: { route: Route }) {
         description="保留 IP 不随实例终止而释放，可以在同区域的实例之间随时换绑，实现业务 IP 不变的迁移。空闲的保留 IP 也会占用配额。"
         actions={
           <>
+            {ids.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({ids.length})</option>
+                {ids.map((id) => (
+                  <option key={id} value={id}>
+                    {app.accountName(id)}
+                  </option>
+                ))}
+              </Select>
+            )}
             <button className="btn" onClick={() => reload()} disabled={loading}>
               <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
@@ -104,14 +115,10 @@ export function ReservedIpsPage({ route }: { route: Route }) {
           </>
         }
       />
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
-      {data && data.errors.length > 0 && (
-        <div className="mb-4 rounded-lg border border-warn/30 bg-warn-soft px-4 py-2.5 text-[13px] text-warn">
-          {data.errors.length} 个账号加载失败：{data.errors.map((e) => app.accountName(e.account_id)).join('、')}
-        </div>
-      )}
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
 
-      {!loading && rows.length === 0 ? (
+      {!loading && rows.length === 0 && errors.length === 0 ? (
         <EmptyState
           icon={Globe}
           title="还没有保留 IP"

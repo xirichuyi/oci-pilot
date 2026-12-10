@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Gauge, RefreshCw, Search } from 'lucide-react'
 import { api, LimitRow } from '../../api'
-import { errMsg, useAsync } from '../../lib/hooks'
+import { useApp } from '../../app/store'
+import { errMsg, useAsync, useFanout } from '../../lib/hooks'
 import { Route, setQuery } from '../../lib/router'
-import { EmptyState, ErrorBanner, Meter, PageHeader, SearchInput, Section, Tabs } from '../../ui/bits'
+import { EmptyState, ErrorBanner, ErrorsBanner, LoadProgress, Meter, PageHeader, SearchInput, Section, Tabs } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { useToast } from '../../ui/toast'
 import { AccountRegionPicker, useAccountRegion } from './AccountRegionPicker'
@@ -20,15 +21,26 @@ const SERVICES = [
 const fmtNum = (n: number, name: string) => (name === 'storage-bytes' ? `${(n / 1024 ** 3).toFixed(n >= 1024 ** 3 ? 0 : 2)} GB` : Number.isInteger(n) ? String(n) : n.toFixed(2))
 
 export function LimitsPage({ route }: { route: Route }) {
+  const app = useApp()
   const toast = useToast()
-  const { accountId, account, regions, region } = useAccountRegion(route.query.get('acc'), route.query.get('region'))
-  const tab = (route.query.get('tab') as 'key' | 'all') || 'key'
+  const { accountId, account, regions, region } = useAccountRegion(route.query.get('acc'), route.query.get('region'), { allowAll: true })
+  const isAll = accountId === 'ALL'
+  const tab = isAll ? 'key' : ((route.query.get('tab') as 'key' | 'all') || 'key')
   const service = route.query.get('service') || 'compute'
   const q = route.query.get('q') ?? ''
   const [usage, setUsage] = useState<Record<string, { used: number; available: number } | 'loading'>>({})
 
-  const key = useAsync(() => (accountId && tab === 'key' ? api.limits(accountId, region) : Promise.resolve(null)), [accountId, region, tab])
-  const all = useAsync(() => (accountId && tab === 'all' ? api.limits(accountId, region, service) : Promise.resolve(null)), [accountId, region, tab, service])
+  const key = useAsync(() => (!isAll && accountId && tab === 'key' ? api.limits(accountId, region) : Promise.resolve(null)), [isAll, accountId, region, tab])
+  const all = useAsync(() => (!isAll && accountId && tab === 'all' ? api.limits(accountId, region, service) : Promise.resolve(null)), [isAll, accountId, region, tab, service])
+  const multi = useFanout<LimitRow>(
+    'limits-key',
+    isAll ? app.scopedIds : [],
+    (id) => {
+      const a = app.accounts.find((x) => x.id === id)
+      return api.limits(id, a?.region ?? '')
+    },
+    [isAll],
+  )
 
   const rowKey = (r: LimitRow) => `${r.service}/${r.name}/${r.availability_domain ?? ''}`
   const loadUsage = async (r: LimitRow) => {
@@ -86,9 +98,13 @@ export function LimitsPage({ route }: { route: Route }) {
         }
         actions={
           <>
-            <AccountRegionPicker accountId={accountId} region={region} regions={regions} onChange={(p) => setQuery(p)} />
-            <button className="btn" onClick={() => (tab === 'key' ? key.reload() : all.reload())} disabled={key.loading || all.loading}>
-              <RefreshCw className={key.loading || all.loading ? 'animate-spin' : ''} /> 刷新
+            <AccountRegionPicker allowAll accountId={accountId} region={region} regions={regions} onChange={(p) => setQuery(p)} />
+            <button
+              className="btn"
+              onClick={() => (isAll ? multi.reload() : tab === 'key' ? key.reload() : all.reload())}
+              disabled={isAll ? multi.loading : key.loading || all.loading}
+            >
+              <RefreshCw className={(isAll ? multi.loading : key.loading || all.loading) ? 'animate-spin' : ''} /> 刷新
             </button>
           </>
         }
@@ -96,6 +112,41 @@ export function LimitsPage({ route }: { route: Route }) {
 
       {!accountId ? (
         <EmptyState icon={Gauge} title="还没有账号" />
+      ) : isAll ? (
+        <>
+          <LoadProgress done={multi.progress.done} total={multi.progress.total} loading={multi.loading} />
+          <ErrorsBanner errors={multi.errors} label={app.accountName} onRetry={multi.reload} />
+          <div className="space-y-4">
+            {app.scopedIds.map((aid) => {
+              const items = multi.rows.filter((r) => r.account_id === aid)
+              if (!items.length) return null
+              const a = app.accounts.find((x) => x.id === aid)
+              return (
+                <Section key={aid} title={`${app.accountName(aid)} · ${a?.region ?? ''}`}>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    {items.map((r) => (
+                      <div key={`${aid}/${rowKey(r)}`} className="rounded-lg border border-line bg-surface-2 p-3">
+                        <div className="mb-1 flex items-baseline justify-between gap-2">
+                          <span className="truncate text-[13px] font-semibold">{r.label ?? r.name}</span>
+                          <span className="mono flex-none text-[11px] text-ink-3">{r.name}</span>
+                        </div>
+                        {r.limit === 0 ? (
+                          <p className="pt-1 text-[12px] text-ink-3">上限为 0（未开通）</p>
+                        ) : r.used == null ? (
+                          <p className="pt-1 text-[12px] text-ink-3">上限 {fmtNum(r.limit, r.name)}</p>
+                        ) : r.name === 'storage-bytes' ? (
+                          <Meter used={Math.round(r.used / 1024 ** 3)} limit={Math.round(r.limit / 1024 ** 3)} unit="GB" />
+                        ) : (
+                          <Meter used={r.used} limit={r.limit} />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </Section>
+              )
+            })}
+          </div>
+        </>
       ) : (
         <>
           <Tabs

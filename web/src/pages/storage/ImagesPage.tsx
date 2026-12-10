@@ -3,11 +3,12 @@ import { Image, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import { api2, CustomImageInfo } from '../../api2'
 import { useApp } from '../../app/store'
 import { fmtTime } from '../../lib/format'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useFanout } from '../../lib/hooks'
 import { Route, setQuery } from '../../lib/router'
-import { EmptyState, ErrorBanner, Field, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
+import { EmptyState, ErrorsBanner, Field, LoadProgress, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
+import { Select } from '../../ui/Select'
 import { useToast } from '../../ui/toast'
 
 type Row = CustomImageInfo & { account_id: string }
@@ -16,9 +17,18 @@ export function ImagesPage({ route }: { route: Route }) {
   const app = useApp()
   const toast = useToast()
   const q = route.query.get('q') ?? ''
+  const [accFilter, setAccFilter] = useState('ALL')
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api2.listImages(id)), [ids.join(',')])
-  const rows = useMemo(() => (data?.rows ?? []).filter((r) => !q || `${r.display_name} ${r.operating_system}`.toLowerCase().includes(q.toLowerCase())), [data, q])
+  const { rows: rawRows, errors, loading, progress, reload } = useFanout('images', ids, (id) => api2.listImages(id))
+  const rows = useMemo(
+    () =>
+      rawRows.filter(
+        (r) =>
+          (accFilter === 'ALL' || r.account_id === accFilter) &&
+          (!q || `${r.display_name} ${r.operating_system} ${app.accountName(r.account_id)}`.toLowerCase().includes(q.toLowerCase())),
+      ),
+    [rawRows, accFilter, q, app],
+  )
   const [ren, setRen] = useState<Row | null>(null)
   const [name, setName] = useState('')
   const [del, setDel] = useState<Row | null>(null)
@@ -29,7 +39,7 @@ export function ImagesPage({ route }: { route: Route }) {
     try {
       await fn()
       toast(ok)
-      reload(true)
+      reload()
       return true
     } catch (e) {
       toast(errMsg(e), { isErr: true })
@@ -67,13 +77,26 @@ export function ImagesPage({ route }: { route: Route }) {
         title="自定义镜像"
         description="从现有实例制作的系统镜像，可用于创建实例或重装系统，把配置好的环境快速复制到新机器。"
         actions={
-          <button className="btn" onClick={() => reload()} disabled={loading}>
-            <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
-          </button>
+          <>
+            {ids.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({ids.length})</option>
+                {ids.map((id) => (
+                  <option key={id} value={id}>
+                    {app.accountName(id)}
+                  </option>
+                ))}
+              </Select>
+            )}
+            <button className="btn" onClick={() => reload()} disabled={loading}>
+              <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
+            </button>
+          </>
         }
       />
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
-      {!loading && rows.length === 0 && !q ? (
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
+      {!loading && rawRows.length === 0 && errors.length === 0 ? (
         <EmptyState icon={Image} title="还没有自定义镜像">
           在实例的「…」菜单里选择「创建自定义镜像」。
         </EmptyState>
@@ -83,7 +106,7 @@ export function ImagesPage({ route }: { route: Route }) {
           rows={rows}
           columns={columns}
           rowKey={(r) => `${r.account_id}/${r.id}`}
-          loading={loading && !data}
+          loading={loading && rawRows.length === 0}
           defaultSort={{ id: 'created', dir: -1 }}
           toolbar={<SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="名称、系统…" width={220} />}
           rowMenu={(r) => [

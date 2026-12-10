@@ -317,6 +317,70 @@ export function ErrorBanner({ error, onRetry }: { error: string; onRetry?: () =>
   )
 }
 
+/** Collapsible summary banner for multi-account load failures (prevents screen-flooding). */
+export function ErrorsBanner({
+  errors,
+  label,
+  onRetry,
+}: {
+  errors: { label?: string; account_id?: string; region?: string; error: string }[]
+  label?: (accountId: string) => string
+  onRetry?: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  if (!errors.length) return null
+  if (errors.length === 1) {
+    const e = errors[0]
+    const who = e.label ?? (e.account_id && label ? label(e.account_id) : e.account_id ?? '')
+    const prefix = [who, e.region].filter(Boolean).join(' · ')
+    return <ErrorBanner error={prefix ? `${prefix}: ${e.error}` : e.error} onRetry={onRetry} />
+  }
+  return (
+    <div className="mb-4 rounded-lg border border-bad/30 bg-bad-soft px-4 py-2.5 text-[13px] text-bad">
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => setOpen((v) => !v)} className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium hover:underline">
+          <span>{errors.length} 个账号/区域加载失败</span>
+          <span className="text-[12px] font-normal opacity-80">{open ? '收起明细 ▲' : '展开明细 ▼'}</span>
+        </button>
+        {onRetry && (
+          <button type="button" className="btn btn-sm" onClick={onRetry}>
+            重试
+          </button>
+        )}
+      </div>
+      {open && (
+        <ul className="mt-2.5 max-h-52 space-y-1 overflow-y-auto border-t border-bad/20 pt-2 text-[12px]">
+          {errors.map((e, i) => {
+            const who = e.label ?? (e.account_id && label ? label(e.account_id) : e.account_id ?? '')
+            const prefix = [who, e.region].filter(Boolean).join(' · ')
+            return (
+              <li key={i} className="break-words">
+                {prefix && <strong className="mr-1.5">{prefix}:</strong>}
+                <span className="opacity-90">{e.error}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+export function LoadProgress({ done, total, loading }: { done: number; total: number; loading: boolean }) {
+  if (!loading || total <= 1) return null
+  const pct = Math.min(100, Math.round((done / Math.max(1, total)) * 100))
+  return (
+    <div className="mb-3 flex items-center gap-3 rounded-lg border border-line bg-surface-2 px-3 py-1.5 text-[12px] text-ink-2">
+      <span>
+        正在陆续加载账号：{done} / {total}
+      </span>
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
+        <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  )
+}
+
 export function Field({ label, hint, children, className = '' }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <div className={className}>

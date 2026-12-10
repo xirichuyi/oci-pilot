@@ -468,6 +468,15 @@ export const api = {
   // fleet
   fleetOverview: () => req<FleetOverviewResp>('/fleet/overview'),
   fleetInstances: () => req<FleetInstance[]>('/fleet/instances'),
+  fleetInstancesWithErrors: () =>
+    req<{ items: FleetInstance[]; errors: { account_id: string; account_name: string; region: string; error: string }[] }>(
+      '/fleet/instances?with_errors=1',
+    ),
+  batchSetGroup: (account_ids: string[], group: string | null) =>
+    req<{ updated: number; group: string | null }>('/accounts/batch-group', {
+      method: 'POST',
+      body: JSON.stringify({ account_ids, group }),
+    }),
   fleetBatchGrab: (payload: GrabPayload & { account_ids: string[] }) =>
     req<{ started: GrabJobView[]; failed: { account: string; error: string }[] }>('/fleet/grab', post(payload)),
   fleetBatchOpenPorts: (account_ids: string[]) =>

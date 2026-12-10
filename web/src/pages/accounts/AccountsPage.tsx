@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Activity, ExternalLink, Pencil, Plus, RefreshCw, Rocket, Server, Shield, Trash2, Users } from 'lucide-react'
+import { Activity, ExternalLink, FolderTree, Pencil, Plus, RefreshCw, Rocket, Server, Shield, Trash2, Users } from 'lucide-react'
 import { AccountSummary, api, FreeTierAudit, HealthReport } from '../../api'
 import { useApp } from '../../app/store'
 import { fmtAgo, STATE_LABEL, stateTone } from '../../lib/format'
@@ -30,11 +30,14 @@ export function AccountsPage({ route }: { route: Route }) {
   const importOpen = route.query.get('import') === '1'
   const [status, setStatus] = useState<string[]>(() => (route.query.get('status') === 'issue' ? ['ISSUE'] : []))
   const [types, setTypes] = useState<string[]>([])
+  const [groups, setGroups] = useState<string[]>([])
   const [quota, setQuota] = useState<string[]>(() => (route.query.get('quota') ? [route.query.get('quota')!] : []))
   const [regions, setRegions] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [grabIds, setGrabIds] = useState<string[] | null>(null)
   const [openPorts, setOpenPorts] = useState<string[] | null>(null)
+  const [groupModal, setGroupModal] = useState<string[] | null>(null)
+  const [groupInput, setGroupInput] = useState('')
   const [remove, setRemove] = useState<AccountSummary | null>(null)
   const [edit, setEdit] = useState<AccountSummary | null>(null)
   const [busy, setBusy] = useState(false)
@@ -59,12 +62,13 @@ export function AccountsPage({ route }: { route: Route }) {
       }
       if (regions.length && !regions.includes(a.region)) return false
       if (types.length && !types.includes(a.account_type ?? 'UNKNOWN')) return false
+      if (groups.length && !groups.includes((a.group || '').trim() || '__NONE__')) return false
       if (quota.includes('arm') && !((armFree(audit) ?? 0) >= 1)) return false
       if (quota.includes('storage') && !(audit && audit.boot_volume_gb_used >= 180)) return false
       if (quota.includes('orphan') && !(audit && audit.orphaned_volumes_count > 0)) return false
-      return !term || `${a.tenancy_name ?? ''} ${a.name} ${a.user_email ?? ''} ${a.region} ${a.fingerprint}`.toLowerCase().includes(term)
+      return !term || `${a.tenancy_name ?? ''} ${a.name} ${a.user_email ?? ''} ${a.region} ${a.group ?? ''} ${a.fingerprint}`.toLowerCase().includes(term)
     })
-  }, [rows, q, status, regions, quota, types])
+  }, [rows, q, status, regions, quota, types, groups])
 
   const probe = async (ids: string[]) => {
     setBusy(true)
@@ -95,6 +99,24 @@ export function AccountsPage({ route }: { route: Route }) {
       toast(`已放通 ${ok} / ${res.results.length} 个账号的安全列表`, { isErr: ok < res.results.length })
       setOpenPorts(null)
       setSelected([])
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doBatchGroup = async () => {
+    if (!groupModal) return
+    setBusy(true)
+    try {
+      const g = groupInput.trim() || null
+      const res = await api.batchSetGroup(groupModal, g)
+      toast(g ? `已将 ${res.updated} 个账号移入分组「${g}」` : `已清除 ${res.updated} 个账号的分组`)
+      setGroupModal(null)
+      setGroupInput('')
+      setSelected([])
+      app.reloadAccounts()
     } catch (e) {
       toast(errMsg(e), { isErr: true })
     } finally {
@@ -286,9 +308,10 @@ export function AccountsPage({ route }: { route: Route }) {
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row">
           <FilterPanel
-            active={status.length + regions.length + quota.length + types.length > 0}
+            active={status.length + regions.length + quota.length + types.length + groups.length > 0}
             onReset={() => {
               setTypes([])
+              setGroups([])
               setStatus([])
               setRegions([])
               setQuota([])
@@ -324,6 +347,17 @@ export function AccountsPage({ route }: { route: Route }) {
                 { id: 'UNKNOWN', label: '未知', count: rows.filter((r) => !r.account.account_type || r.account.account_type === 'UNKNOWN').length },
               ].filter((o) => o.count > 0)}
             />
+            <FilterGroup
+              title="分组"
+              value={groups}
+              onChange={setGroups}
+              options={[
+                ...app.groups.map((g) => ({ id: g.name, label: g.name, count: g.count })),
+                ...(rows.some((r) => !(r.account.group || '').trim())
+                  ? [{ id: '__NONE__', label: '未分组', count: rows.filter((r) => !(r.account.group || '').trim()).length }]
+                  : []),
+              ]}
+            />
             <FilterGroup title="区域" value={regions} onChange={setRegions} options={regionOpts} />
           </FilterPanel>
 
@@ -343,6 +377,15 @@ export function AccountsPage({ route }: { route: Route }) {
                 <>
                   <SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="租户、邮箱、区域、指纹…" width={240} />
                   <BulkBar count={selected.length} onClear={() => setSelected([])}>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setGroupInput('')
+                        setGroupModal(selected)
+                      }}
+                    >
+                      <FolderTree /> 设分组
+                    </button>
                     <button className="btn btn-sm" onClick={() => setGrabIds(selected)}>
                       <Rocket /> 抢机
                     </button>
@@ -370,6 +413,35 @@ export function AccountsPage({ route }: { route: Route }) {
       />
       <EditAccountDrawer account={edit} onClose={() => setEdit(null)} />
       <CreateGrabDrawer open={Boolean(grabIds)} initialIds={grabIds ?? undefined} onClose={() => setGrabIds(null)} onCreated={() => navigate('/compute/grabber')} />
+
+      <ConfirmDialog
+        open={Boolean(groupModal)}
+        title="批量设置分组"
+        description={groupModal && `已选 ${groupModal.length} 个账号，设好分组后可在右上角「范围」按分组切换`}
+        confirmLabel="保存分组"
+        busy={busy}
+        onClose={() => setGroupModal(null)}
+        onConfirm={doBatchGroup}
+      >
+        <div className="space-y-3">
+          <input
+            autoFocus
+            value={groupInput}
+            onChange={(e) => setGroupInput(e.target.value)}
+            placeholder="输入分组名（如：欧洲、生产、客户A；留空清除分组）"
+            className="input"
+          />
+          {app.groups.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {app.groups.map((g) => (
+                <button key={g.name} type="button" className="btn btn-sm" onClick={() => setGroupInput(g.name)}>
+                  {g.name} ({g.count})
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={Boolean(openPorts)}

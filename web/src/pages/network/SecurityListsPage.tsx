@@ -2,9 +2,9 @@ import { useMemo, useState } from 'react'
 import { Eye, Network, RefreshCw, ShieldCheck, Unlock } from 'lucide-react'
 import { api, SecurityListInfo } from '../../api'
 import { useApp } from '../../app/store'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useFanout } from '../../lib/hooks'
 import { href, Route, setQuery } from '../../lib/router'
-import { BulkBar, Copyable, EmptyState, ErrorBanner, Field, FilterGroup, FilterPanel, PageHeader, SearchInput } from '../../ui/bits'
+import { BulkBar, Copyable, EmptyState, ErrorsBanner, Field, FilterGroup, FilterPanel, LoadProgress, PageHeader, SearchInput } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { RuleEditor } from './RuleEditor'
@@ -28,8 +28,7 @@ export function SecurityListsPage({ route }: { route: Route }) {
   const [busy, setBusy] = useState(false)
 
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api.listSecurityLists(id)), [ids.join(',')])
-  const rows = useMemo(() => data?.rows ?? [], [data])
+  const { rows, errors, loading, progress, reload } = useFanout('security-lists', ids, (id) => api.listSecurityLists(id))
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase()
@@ -57,7 +56,7 @@ export function SecurityListsPage({ route }: { route: Route }) {
     {
       id: 'account',
       header: '账号',
-      hidden: app.scope !== 'ALL',
+      hidden: ids.length <= 1,
       sortValue: (r) => app.accountName(r.account_id),
       cell: (r) => (
         <a className="text-ink-2 hover:text-accent hover:underline" href={href(`/identity/accounts/${encodeURIComponent(r.account_id)}`)}>
@@ -87,7 +86,7 @@ export function SecurityListsPage({ route }: { route: Route }) {
     setBusy(false)
     setOpenAll(null)
     setSelected([])
-    reload(true)
+    reload()
   }
 
   const selectedRows = filtered.filter((r) => selected.includes(keyOf(r)))
@@ -110,14 +109,10 @@ export function SecurityListsPage({ route }: { route: Route }) {
         }
       />
 
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
-      {data && data.errors.length > 0 && (
-        <div className="mb-4 rounded-lg border border-warn/30 bg-warn-soft px-4 py-2.5 text-[13px] text-warn">
-          {data.errors.length} 个账号加载失败：{data.errors.map((e) => app.accountName(e.account_id)).join('、')}
-        </div>
-      )}
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
 
-      {!loading && rows.length === 0 ? (
+      {!loading && rows.length === 0 && errors.length === 0 ? (
         <EmptyState
           icon={ShieldCheck}
           title="没有找到安全列表"

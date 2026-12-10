@@ -4,9 +4,9 @@ import { api } from '../../api'
 import { api2, BackupInfo, SnapshotPolicy } from '../../api2'
 import { useApp } from '../../app/store'
 import { fmtAgo, fmtTime, shortAd } from '../../lib/format'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useAsync, useFanout } from '../../lib/hooks'
 import { Route, setQuery } from '../../lib/router'
-import { Badge, EmptyState, ErrorBanner, Field, PageHeader, SearchInput, Section, StateBadge, Tabs } from '../../ui/bits'
+import { Badge, EmptyState, ErrorsBanner, Field, LoadProgress, PageHeader, SearchInput, Section, StateBadge, Tabs } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
@@ -23,7 +23,8 @@ export function BackupsPage({ route }: { route: Route }) {
   const tab = (route.query.get('tab') as 'backups' | 'policies') || 'backups'
   const q = route.query.get('q') ?? ''
   const ids = app.scopedIds
-  const b = useAsync(() => fanout(ids, (id) => api2.listBackups(id)), [ids.join(',')])
+  const [accFilter, setAccFilter] = useState('ALL')
+  const b = useFanout('backups', ids, (id) => api2.listBackups(id))
   const pol = useAsync(() => api2.listSnapshotPolicies(), [])
   const [restore, setRestore] = useState<Row | null>(null)
   const [ads, setAds] = useState<string[] | null>(null)
@@ -34,8 +35,12 @@ export function BackupsPage({ route }: { route: Route }) {
   const [delPol, setDelPol] = useState<SnapshotPolicy | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const rows = useMemo(() => b.data?.rows ?? [], [b.data])
-  const filtered = rows.filter((r) => !q || `${r.display_name} ${app.accountName(r.account_id)}`.toLowerCase().includes(q.toLowerCase()))
+  const rows = b.rows
+  const filtered = rows.filter(
+    (r) =>
+      (accFilter === 'ALL' || r.account_id === accFilter) &&
+      (!q || `${r.display_name} ${app.accountName(r.account_id)}`.toLowerCase().includes(q.toLowerCase())),
+  )
   const perAccount = useMemo(() => {
     const m = new Map<string, number>()
     rows.forEach((r) => m.set(r.account_id, (m.get(r.account_id) ?? 0) + 1))
@@ -99,7 +104,9 @@ export function BackupsPage({ route }: { route: Route }) {
     { id: 'created', header: '创建时间', sortValue: (r) => r.time_created, cell: (r) => <span className="text-ink-2">{fmtTime(r.time_created)}</span> },
   ]
 
-  const policies = (pol.data ?? []).filter((p) => app.scope === 'ALL' || p.account_id === app.scope)
+  const policies = (pol.data ?? []).filter(
+    (p) => ids.includes(p.account_id) && (accFilter === 'ALL' || p.account_id === accFilter),
+  )
 
   return (
     <>
@@ -108,9 +115,21 @@ export function BackupsPage({ route }: { route: Route }) {
         title="备份"
         description="引导卷与块存储卷的备份，以及面板按计划自动创建 / 轮换的定时快照。"
         actions={
-          <button className="btn" onClick={() => (b.reload(), pol.reload())} disabled={b.loading}>
-            <RefreshCw className={b.loading ? 'animate-spin' : ''} /> 刷新
-          </button>
+          <>
+            {ids.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({ids.length})</option>
+                {ids.map((id) => (
+                  <option key={id} value={id}>
+                    {app.accountName(id)}
+                  </option>
+                ))}
+              </Select>
+            )}
+            <button className="btn" onClick={() => (b.reload(), pol.reload())} disabled={b.loading}>
+              <RefreshCw className={b.loading ? 'animate-spin' : ''} /> 刷新
+            </button>
+          </>
         }
       />
       <Tabs
@@ -121,7 +140,8 @@ export function BackupsPage({ route }: { route: Route }) {
           { id: 'policies', label: '定时快照', count: policies.length },
         ]}
       />
-      {b.error && <ErrorBanner error={b.error} onRetry={() => b.reload()} />}
+      <LoadProgress done={b.progress.done} total={b.progress.total} loading={b.loading} />
+      <ErrorsBanner errors={b.errors} label={app.accountName} onRetry={b.reload} />
       {over.length > 0 && (
         <div className="mb-4 rounded-lg border border-warn/30 bg-warn-soft px-4 py-2.5 text-[13px] text-warn">
           {over.map(([id, n]) => `${app.accountName(id)} 有 ${n} 份备份`).join('、')}，超出 Always Free 的 {FREE_BACKUPS} 份免费额度，超出部分会计费。

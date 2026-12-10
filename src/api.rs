@@ -80,6 +80,7 @@ pub fn build_router(state: AppState) -> Router {
         // Accounts
         .route("/accounts", get(list_accounts).post(add_account))
         .route("/accounts/batch", post(batch_add_accounts))
+        .route("/accounts/batch-group", post(batch_set_group))
         .route("/accounts/{id}", delete(delete_account).patch(update_account))
         .route("/accounts/{id}/sync", post(sync_account))
         .route("/accounts/{id}/regions", get(account_regions))
@@ -468,38 +469,66 @@ async fn account_audit_events(State(state): State<AppState>, Path(id): Path<Stri
 // Compute
 // ============================================================
 
-/// Instances across the requested region, or every subscribed region when region is empty/"all".
-pub(crate) async fn instances_for(acc: &AccountConfig, region: &Option<String>) -> anyhow::Result<Vec<compute::InstanceInfo>> {
-    let base = OciClient::new(acc.clone())?;
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct PartialErr {
+    pub account_id: String,
+    pub account_name: String,
+    pub region: String,
+    pub error: String,
+}
+
+/// Instances across the requested region, or every subscribed region when region is empty/"all",
+/// returning both collected instances and any per-region errors instead of silently swallowing them.
+pub(crate) async fn instances_for_report(
+    acc: &AccountConfig,
+    region: &Option<String>,
+) -> (Vec<compute::InstanceInfo>, Vec<PartialErr>) {
+    let base = match OciClient::new(acc.clone()) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                vec![],
+                vec![PartialErr {
+                    account_id: acc.id.clone(),
+                    account_name: acc.label(),
+                    region: acc.region.clone(),
+                    error: format!("{:#}", e),
+                }],
+            );
+        }
+    };
     let regions = match region.as_deref().filter(|r| !r.is_empty() && *r != "all") {
         Some(r) => vec![r.to_string()],
         None => acc.regions(),
     };
     let mut set = JoinSet::new();
-    for r in regions.clone() {
+    for r in regions {
         let c = base.with_region(&r);
         set.spawn(async move { (r, compute::list_instances_enriched(&c).await) });
     }
     let mut all = Vec::new();
-    let mut first_err = None;
-    let mut ok_any = false;
-    while let Some(Ok((_r, res))) = set.join_next().await {
+    let mut errs = Vec::new();
+    while let Some(Ok((r, res))) = set.join_next().await {
         match res {
-            Ok(mut l) => {
-                ok_any = true;
-                all.append(&mut l);
-            }
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
-        }
-    }
-    if !ok_any {
-        if let Some(e) = first_err {
-            return Err(e);
+            Ok(mut l) => all.append(&mut l),
+            Err(e) => errs.push(PartialErr {
+                account_id: acc.id.clone(),
+                account_name: acc.label(),
+                region: r,
+                error: format!("{:#}", e),
+            }),
         }
     }
     all.sort_by(|a, b| a.region.cmp(&b.region).then(a.display_name.cmp(&b.display_name)));
+    (all, errs)
+}
+
+/// Instances across the requested region, or every subscribed region when region is empty/"all".
+pub(crate) async fn instances_for(acc: &AccountConfig, region: &Option<String>) -> anyhow::Result<Vec<compute::InstanceInfo>> {
+    let (all, errs) = instances_for_report(acc, region).await;
+    if all.is_empty() && !errs.is_empty() {
+        anyhow::bail!("{}", errs[0].error);
+    }
     Ok(all)
 }
 
@@ -1309,34 +1338,64 @@ struct FleetInstance {
     instance: compute::InstanceInfo,
 }
 
-async fn fleet_instances(State(state): State<AppState>) -> ApiResult<Vec<FleetInstance>> {
+#[derive(Deserialize)]
+struct FleetInstancesQ {
+    with_errors: Option<bool>,
+}
+
+async fn fleet_instances(State(state): State<AppState>, Query(q): Query<FleetInstancesQ>) -> ApiResult<Value> {
     let accounts = state.config.read().await.accounts.clone();
     let mut set = JoinSet::new();
     for acc in accounts {
         set.spawn(async move {
-            let insts = instances_for(&acc, &None).await.ok()?;
-            Some(
-                insts
-                    .into_iter()
-                    .map(|instance| FleetInstance {
-                        account_id: acc.id.clone(),
-                        account_name: acc.name.clone(),
-                        tenancy_name: acc.tenancy_name.clone(),
-                        user_email: acc.user_email.clone(),
-                        instance,
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            let (insts, errs) = instances_for_report(&acc, &None).await;
+            let mapped = insts
+                .into_iter()
+                .map(|instance| FleetInstance {
+                    account_id: acc.id.clone(),
+                    account_name: acc.name.clone(),
+                    tenancy_name: acc.tenancy_name.clone(),
+                    user_email: acc.user_email.clone(),
+                    instance,
+                })
+                .collect::<Vec<_>>();
+            (mapped, errs)
         });
     }
     let mut all = Vec::new();
+    let mut errors = Vec::new();
     while let Some(res) = set.join_next().await {
-        if let Ok(Some(mut list)) = res {
+        if let Ok((mut list, mut errs)) = res {
             all.append(&mut list);
+            errors.append(&mut errs);
         }
     }
     all.sort_by(|a, b| a.instance.region.cmp(&b.instance.region).then_with(|| a.instance.display_name.cmp(&b.instance.display_name)));
-    Ok(Json(all))
+    if q.with_errors == Some(true) {
+        Ok(Json(json!({ "items": all, "errors": errors })))
+    } else {
+        Ok(Json(serde_json::to_value(all)?))
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchGroupReq {
+    account_ids: Vec<String>,
+    group: Option<String>,
+}
+
+async fn batch_set_group(State(state): State<AppState>, Json(req): Json<BatchGroupReq>) -> ApiResult<Value> {
+    let g = req.group.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut cfg = state.config.write().await;
+    let mut updated = 0usize;
+    for acc in &mut cfg.accounts {
+        if req.account_ids.contains(&acc.id) {
+            acc.group = g.clone();
+            updated += 1;
+        }
+    }
+    save_config(&state.config_path, &cfg)?;
+    Ok(Json(json!({ "updated": updated, "group": g })))
 }
 
 #[derive(Deserialize)]

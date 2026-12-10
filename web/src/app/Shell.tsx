@@ -194,7 +194,7 @@ function Sidebar({ route, collapsed, onNavigate }: { route: Route; collapsed: bo
 }
 
 function ScopePicker() {
-  const { accounts, scope, setScope, health } = useApp()
+  const { accounts, scope, setScope, health, groups, scopedIds } = useApp()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const ref = useRef<HTMLDivElement>(null)
@@ -211,9 +211,14 @@ function ScopePicker() {
     }
   }, [open])
 
-  const active = scope === 'ALL' ? null : accounts.find((a) => a.id === scope)
+  const isGroup = scope.startsWith('GROUP:')
+  const activeGroup = isGroup ? scope.slice(6) : null
+  const active = scope === 'ALL' || isGroup ? null : accounts.find((a) => a.id === scope)
   const term = q.trim().toLowerCase()
-  const list = accounts.filter((a) => !term || `${a.tenancy_name ?? ''} ${a.name} ${a.user_email ?? ''} ${a.region}`.toLowerCase().includes(term))
+  const matchedGroups = groups.filter((g) => !term || g.name.toLowerCase().includes(term))
+  const list = accounts.filter(
+    (a) => !term || `${a.tenancy_name ?? ''} ${a.name} ${a.user_email ?? ''} ${a.region} ${a.group ?? ''}`.toLowerCase().includes(term),
+  )
 
   const pick = (id: string) => {
     setScope(id)
@@ -237,6 +242,10 @@ function ScopePicker() {
             <span className="truncate font-medium">{active.tenancy_name || active.name}</span>
             <span className="hidden text-[11px] text-ink-3 md:inline">{active.region}</span>
           </>
+        ) : activeGroup ? (
+          <span className="truncate font-medium">
+            分组: {activeGroup} ({scopedIds.length})
+          </span>
         ) : (
           <span className="truncate font-medium">全部账号 ({accounts.length})</span>
         )}
@@ -252,7 +261,7 @@ function ScopePicker() {
                 autoFocus
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="搜索租户、邮箱、区域…"
+                placeholder="搜索分组、租户、邮箱、区域…"
                 className="input input-sm"
                 style={{ paddingLeft: 28 }}
                 onKeyDown={(e) => {
@@ -272,13 +281,32 @@ function ScopePicker() {
                 {scope === 'ALL' && <Check className="h-4 w-4 text-accent" />}
               </button>
             )}
-            {!term && accounts.length > 0 && <div className="my-1 border-t border-line" />}
+            {matchedGroups.length > 0 && (
+              <>
+                <div className="my-1 border-t border-line" />
+                <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-3">按分组筛选</div>
+                {matchedGroups.map((g) => (
+                  <button
+                    key={g.name}
+                    type="button"
+                    onClick={() => pick(`GROUP:${g.name}`)}
+                    className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left hover:bg-surface-3"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium">{g.name}</span>
+                    <span className="text-[11px] text-ink-3">{g.count} 个账号</span>
+                    {scope === `GROUP:${g.name}` && <Check className="h-4 w-4 flex-none text-accent" />}
+                  </button>
+                ))}
+              </>
+            )}
+            {accounts.length > 0 && <div className="my-1 border-t border-line" />}
             {list.map((a) => (
               <button key={a.id} type="button" onClick={() => pick(a.id)} className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left hover:bg-surface-3">
                 <span className={`dot ${healthTone(health[a.id]?.status)}`} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
                     <span className="truncate font-medium">{a.tenancy_name || a.name}</span>
+                    {a.group && <span className="flex-none rounded bg-surface-3 px-1.5 text-[10px] text-ink-2">{a.group}</span>}
                     <span className="flex-none text-[11px] text-ink-3">{a.region}</span>
                   </span>
                   {a.user_email && <span className="block truncate text-[12px] text-ink-3">{a.user_email}</span>}
@@ -286,7 +314,7 @@ function ScopePicker() {
                 {scope === a.id && <Check className="h-4 w-4 flex-none text-accent" />}
               </button>
             ))}
-            {list.length === 0 && <p className="px-3 py-6 text-center text-ink-3">没有匹配的账号</p>}
+            {list.length === 0 && matchedGroups.length === 0 && <p className="px-3 py-6 text-center text-ink-3">没有匹配的账号或分组</p>}
           </div>
           <div className="border-t border-line bg-surface-2 p-1.5">
             <a href={href('/identity/accounts?import=1')} onClick={() => setOpen(false)} className="flex h-8 items-center justify-center rounded-md text-[12px] font-medium text-accent hover:bg-surface-3">

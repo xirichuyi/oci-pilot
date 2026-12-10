@@ -3,9 +3,9 @@ import { ChevronDown, Copy, Download, Globe, Play, Plus, Power, RefreshCw, Rocke
 import { api, FleetInstance } from '../../api'
 import { useApp } from '../../app/store'
 import { fmtTime, shortAd, STATE_LABEL, stateTone, TRANSITIONAL } from '../../lib/format'
-import { copyText, downloadFile, useAsync, useInterval } from '../../lib/hooks'
+import { copyText, downloadFile, useFanout, useInterval } from '../../lib/hooks'
 import { href, navigate, Route, setQuery } from '../../lib/router'
-import { BulkBar, Copyable, EmptyState, ErrorBanner, FilterGroup, FilterPanel, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
+import { BulkBar, Copyable, EmptyState, ErrorsBanner, FilterGroup, FilterPanel, LoadProgress, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { Menu } from '../../ui/Menu'
 import { useToast } from '../../ui/toast'
@@ -23,7 +23,7 @@ function facet<T>(rows: T[], get: (r: T) => string) {
 export function InstancesPage({ route }: { route: Route }) {
   const app = useApp()
   const toast = useToast()
-  const { scope, accounts, accountName } = app
+  const { scope, scopedIds, accounts, accountName } = app
   const q = route.query.get('q') ?? ''
   const [states, setStates] = useState<string[]>(() => route.query.get('state')?.split(',').filter(Boolean) ?? [])
   const [regions, setRegions] = useState<string[]>([])
@@ -31,24 +31,32 @@ export function InstancesPage({ route }: { route: Route }) {
   const [shapes, setShapes] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
 
-  const { data, loading, error, reload } = useAsync<FleetInstance[]>(async () => {
-    if (scope === 'ALL') return api.fleetInstances()
-    const acc = accounts.find((a) => a.id === scope)
-    const list = await api.listInstances(scope)
-    return list.map((i) => ({ ...i, account_id: scope, account_name: acc?.name ?? '', tenancy_name: acc?.tenancy_name, user_email: acc?.user_email }))
-  }, [scope, accounts.length])
-
-  const rows = useMemo(() => data ?? [], [data])
+  const { rows, errors, loading, progress, reload } = useFanout<FleetInstance>(
+    'instances',
+    scopedIds,
+    async (id) => {
+      const acc = accounts.find((a) => a.id === id)
+      const list = await api.listInstances(id)
+      return list.map((i) => ({
+        ...i,
+        account_id: id,
+        account_name: acc?.name ?? '',
+        tenancy_name: acc?.tenancy_name,
+        user_email: acc?.user_email,
+      }))
+    },
+    [accounts.length],
+  )
 
   useEffect(() => {
-    if (data) app.setInstanceCache(data)
+    if (rows.length) app.setInstanceCache(rows)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data])
+  }, [rows])
 
   useEffect(() => setSelected([]), [scope])
 
   const transitional = rows.some((i) => TRANSITIONAL.has(i.lifecycle_state))
-  useInterval(() => reload(true), transitional ? 5000 : null)
+  useInterval(() => reload(), transitional ? 5000 : null)
 
   const actions = useInstanceActions(reload)
 
@@ -93,7 +101,7 @@ export function InstancesPage({ route }: { route: Route }) {
     toast(`已导出 ${exportRows.length} 台实例`)
   }
 
-  const isAll = scope === 'ALL'
+  const isAll = scopedIds.length > 1
 
   const columns: Column<FleetInstance>[] = [
     {
@@ -206,9 +214,10 @@ export function InstancesPage({ route }: { route: Route }) {
         }
       />
 
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={accountName} onRetry={reload} />
 
-      {!loading && rows.length === 0 && !error ? (
+      {!loading && rows.length === 0 && errors.length === 0 ? (
         <EmptyState
           icon={Server}
           title="这个范围内还没有实例"

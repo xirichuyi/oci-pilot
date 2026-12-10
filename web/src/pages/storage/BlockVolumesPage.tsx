@@ -3,9 +3,9 @@ import { Archive, CalendarClock, Database, Link2, Maximize2, Plus, RefreshCw, Tr
 import { api2, BlockVolumeInfo } from '../../api2'
 import { useApp } from '../../app/store'
 import { fmtTime, shortAd } from '../../lib/format'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useFanout } from '../../lib/hooks'
 import { href, Route, setQuery } from '../../lib/router'
-import { Badge, EmptyState, ErrorBanner, Field, FilterGroup, FilterPanel, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
+import { Badge, EmptyState, ErrorsBanner, Field, FilterGroup, FilterPanel, LoadProgress, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
@@ -24,6 +24,7 @@ export function BlockVolumesPage({ route }: { route: Route }) {
   const q = route.query.get('q') ?? ''
   const creating = route.query.get('create') === '1'
   const [att, setAtt] = useState<string[]>([])
+  const [accFilter, setAccFilter] = useState('ALL')
   const [edit, setEdit] = useState<Row | null>(null)
   const [size, setSize] = useState(50)
   const [vpus, setVpus] = useState(10)
@@ -35,22 +36,22 @@ export function BlockVolumesPage({ route }: { route: Route }) {
   const [busy, setBusy] = useState(false)
 
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api2.listBlockVolumes(id)), [ids.join(',')])
-  const rows = useMemo(() => data?.rows ?? [], [data])
+  const { rows, errors, loading, progress, reload } = useFanout('block-volumes', ids, (id) => api2.listBlockVolumes(id))
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase()
     return rows.filter((r) => {
+      if (accFilter !== 'ALL' && r.account_id !== accFilter) return false
       if (att.length && !att.includes(r.attachment_id ? 'on' : 'off')) return false
       return !t || `${r.display_name} ${r.attached_instance_name ?? ''} ${app.accountName(r.account_id)} ${r.region}`.toLowerCase().includes(t)
     })
-  }, [rows, q, att, app])
+  }, [rows, q, att, accFilter, app])
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true)
     try {
       await fn()
       toast(ok)
-      window.setTimeout(() => reload(true), 1500)
+      window.setTimeout(() => reload(), 1500)
       return true
     } catch (e) {
       toast(errMsg(e), { isErr: true })
@@ -110,6 +111,16 @@ export function BlockVolumesPage({ route }: { route: Route }) {
         description="可挂载到实例的数据盘，与引导卷共享 Always Free 的 200 GB 总额度。卷只能挂到同一可用域的实例。"
         actions={
           <>
+            {ids.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({ids.length})</option>
+                {ids.map((id) => (
+                  <option key={id} value={id}>
+                    {app.accountName(id)}
+                  </option>
+                ))}
+              </Select>
+            )}
             <button className="btn" onClick={() => reload()} disabled={loading}>
               <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
@@ -119,11 +130,9 @@ export function BlockVolumesPage({ route }: { route: Route }) {
           </>
         }
       />
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
-      {(data?.errors ?? []).map((e) => (
-        <ErrorBanner key={e.account_id} error={`${app.accountName(e.account_id)}：${e.error}`} />
-      ))}
-      {!loading && rows.length === 0 ? (
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
+      {!loading && rows.length === 0 && errors.length === 0 ? (
         <EmptyState
           icon={Database}
           title="还没有块存储卷"
@@ -154,7 +163,7 @@ export function BlockVolumesPage({ route }: { route: Route }) {
               rows={filtered}
               columns={columns}
               rowKey={(r) => `${r.account_id}/${r.id}`}
-              loading={loading && !data}
+              loading={loading && rows.length === 0}
               defaultSort={{ id: 'created', dir: -1 }}
               toolbar={<SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="名称、实例、账号…" width={220} />}
               rowMenu={(r) => [

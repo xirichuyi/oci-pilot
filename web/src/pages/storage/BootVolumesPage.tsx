@@ -4,9 +4,9 @@ import { SnapshotPolicyDialog, SnapshotTarget } from './SnapshotPolicyDialog'
 import { api, BootVolumeInfo } from '../../api'
 import { useApp } from '../../app/store'
 import { fmtTime, shortAd } from '../../lib/format'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useFanout } from '../../lib/hooks'
 import { href, Route, setQuery } from '../../lib/router'
-import { Badge, BulkBar, Copyable, EmptyState, ErrorBanner, Field, FilterGroup, FilterPanel, Meter, PageHeader, SearchInput } from '../../ui/bits'
+import { Badge, BulkBar, Copyable, EmptyState, ErrorsBanner, Field, FilterGroup, FilterPanel, LoadProgress, Meter, PageHeader, SearchInput } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
@@ -29,8 +29,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
   const [snap, setSnap] = useState<SnapshotTarget | null>(null)
 
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api.listBootVolumes(id)), [ids.join(',')])
-  const rows = useMemo(() => data?.rows ?? [], [data])
+  const { rows, errors, loading, progress, reload } = useFanout('boot-volumes', ids, (id) => api.listBootVolumes(id))
 
   const usage = useMemo(() => {
     const m = new Map<string, number>()
@@ -64,7 +63,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
       await api.resizeBootVolume(resize.account_id, resize.id, size, resize.region)
       toast(`「${resize.display_name}」已扩容到 ${size} GB`)
       setResize(null)
-      reload(true)
+      reload()
     } catch (e) {
       toast(errMsg(e), { isErr: true })
     } finally {
@@ -82,7 +81,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
     setBusy(false)
     setDel(null)
     setSelected([])
-    reload(true)
+    reload()
   }
 
   const columns: Column<Row>[] = [
@@ -109,7 +108,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
     {
       id: 'account',
       header: '账号',
-      hidden: app.scope !== 'ALL',
+      hidden: ids.length <= 1,
       sortValue: (r) => app.accountName(r.account_id),
       cell: (r) => (
         <a className="text-ink-2 hover:text-accent hover:underline" href={href(`/identity/accounts/${encodeURIComponent(r.account_id)}`)}>
@@ -142,16 +141,17 @@ export function BootVolumesPage({ route }: { route: Route }) {
         }
       />
 
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
 
-      {app.scope !== 'ALL' && rows.length > 0 && (
+      {ids.length === 1 && rows.length > 0 && (
         <div className="card mb-4 max-w-md p-4">
           <div className="mb-2 text-[12px] font-semibold text-ink-2">免费存储额度</div>
-          <Meter used={usage.get(app.scope) ?? 0} limit={FREE_GB} unit="GB" />
+          <Meter used={usage.get(ids[0]) ?? 0} limit={FREE_GB} unit="GB" />
         </div>
       )}
 
-      {!loading && rows.length === 0 ? (
+      {!loading && rows.length === 0 && errors.length === 0 ? (
         <EmptyState icon={HardDrive} title="没有引导卷">
           这个范围内的账号还没有创建过实例。
         </EmptyState>
@@ -167,7 +167,7 @@ export function BootVolumesPage({ route }: { route: Route }) {
                 { id: 'orphan', label: '孤立', count: orphanCount, tone: 'warn' },
               ]}
             />
-            {app.scope === 'ALL' && (
+            {ids.length > 1 && (
               <FilterGroup
                 title="账号（已用 / 200 GB）"
                 value={accs}

@@ -3,11 +3,12 @@ import { Globe, Lock, Package, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { api2, BucketInfo, fmtBytes } from '../../api2'
 import { useApp } from '../../app/store'
 import { fmtTime } from '../../lib/format'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useFanout } from '../../lib/hooks'
 import { href, navigate, Route, setQuery } from '../../lib/router'
-import { Badge, EmptyState, ErrorBanner, Field, PageHeader, SearchInput } from '../../ui/bits'
+import { Badge, EmptyState, ErrorsBanner, Field, LoadProgress, PageHeader, SearchInput } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
+import { Select } from '../../ui/Select'
 import { useToast } from '../../ui/toast'
 import { AccRegionFields, useAccRegion } from '../../ui/AccRegion'
 
@@ -20,13 +21,22 @@ export function BucketsPage({ route }: { route: Route }) {
   const app = useApp()
   const toast = useToast()
   const q = route.query.get('q') ?? ''
+  const [accFilter, setAccFilter] = useState('ALL')
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api2.listBuckets(id)), [ids.join(',')])
-  const rows = useMemo(() => (data?.rows ?? []).filter((r) => !q || `${r.name} ${app.accountName(r.account_id)}`.toLowerCase().includes(q.toLowerCase())), [data, q, app])
+  const { rows: rawRows, errors, loading, progress, reload } = useFanout('buckets', ids, (id) => api2.listBuckets(id))
+  const rows = useMemo(
+    () =>
+      rawRows.filter(
+        (r) =>
+          (accFilter === 'ALL' || r.account_id === accFilter) &&
+          (!q || `${r.name} ${app.accountName(r.account_id)}`.toLowerCase().includes(q.toLowerCase())),
+      ),
+    [rawRows, accFilter, q, app],
+  )
   const [create, setCreate] = useState(false)
   const [del, setDel] = useState<Row | null>(null)
   const [busy, setBusy] = useState(false)
-  const total = (data?.rows ?? []).reduce((s, r) => s + (r.approximate_size ?? 0), 0)
+  const total = rawRows.reduce((s, r) => s + (r.approximate_size ?? 0), 0)
 
   const columns: Column<Row>[] = [
     {
@@ -73,6 +83,16 @@ export function BucketsPage({ route }: { route: Route }) {
         description={`存放文件、备份、静态资源的存储桶。Always Free 包含标准 + 归档合计 20 GB 与每月 5 万次 API 请求。当前共用 ${fmtBytes(total)}（统计有延迟）。`}
         actions={
           <>
+            {ids.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({ids.length})</option>
+                {ids.map((id) => (
+                  <option key={id} value={id}>
+                    {app.accountName(id)}
+                  </option>
+                ))}
+              </Select>
+            )}
             <button className="btn" onClick={() => reload()} disabled={loading}>
               <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
@@ -82,11 +102,9 @@ export function BucketsPage({ route }: { route: Route }) {
           </>
         }
       />
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
-      {(data?.errors ?? []).map((e) => (
-        <ErrorBanner key={e.account_id} error={`${app.accountName(e.account_id)}：${e.error}`} />
-      ))}
-      {!loading && (data?.rows ?? []).length === 0 ? (
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
+      {!loading && rawRows.length === 0 && errors.length === 0 ? (
         <EmptyState
           icon={Package}
           title="还没有存储桶"
@@ -102,14 +120,14 @@ export function BucketsPage({ route }: { route: Route }) {
           rows={rows}
           columns={columns}
           rowKey={(r) => `${r.account_id}/${r.region}/${r.name}`}
-          loading={loading && !data}
+          loading={loading && rawRows.length === 0}
           onRowClick={(r) => navigate(bucketPath(r))}
           defaultSort={{ id: 'name', dir: 1 }}
           toolbar={<SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="存储桶名称…" width={220} />}
           rowMenu={(r) => [{ label: '删除', icon: Trash2, danger: true, onSelect: () => setDel(r) }]}
         />
       )}
-      <CreateBucketDialog open={create} onClose={() => setCreate(false)} onDone={() => reload(true)} />
+      <CreateBucketDialog open={create} onClose={() => setCreate(false)} onDone={() => reload()} />
       <ConfirmDialog
         open={Boolean(del)}
         tone="danger"
@@ -126,7 +144,7 @@ export function BucketsPage({ route }: { route: Route }) {
             await api2.deleteBucket(del.account_id, del.name, del.region)
             toast('已删除')
             setDel(null)
-            reload(true)
+            reload()
           } catch (e) {
             toast(errMsg(e), { isErr: true })
           } finally {

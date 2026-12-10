@@ -1,6 +1,6 @@
 import { Children, CSSProperties, Fragment, isValidElement, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, Search } from 'lucide-react'
 
 /**
  * Drop-in replacement for a native <select>: keeps the `<option>` children and the
@@ -39,6 +39,7 @@ export function Select({
   className = 'select',
   style,
   children,
+  searchable,
   'aria-label': ariaLabel,
 }: {
   value?: string | number
@@ -47,21 +48,30 @@ export function Select({
   className?: string
   style?: CSSProperties
   children?: ReactNode
+  searchable?: boolean
   'aria-label'?: string
 }) {
   const opts = useMemo(() => collect(children), [children])
   const cur = String(value ?? '')
   const selected = opts.find((o) => o.value === cur) ?? (value === undefined ? opts[0] : undefined)
   const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
   const [active, setActive] = useState(0)
   const [pos, setPos] = useState<CSSProperties>({})
   const btn = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const typed = useRef({ s: '', t: 0 })
   const id = useId()
+  const showSearch = searchable ?? opts.length >= 6
+  const visible = useMemo(() => {
+    const term = q.trim().toLowerCase()
+    if (!term) return opts
+    return opts.filter((o) => o.label.toLowerCase().includes(term) || o.value.toLowerCase().includes(term))
+  }, [opts, q])
 
   const close = useCallback((refocus = true) => {
     setOpen(false)
+    setQ('')
     if (refocus) btn.current?.focus()
   }, [])
 
@@ -184,27 +194,60 @@ export function Select({
             id={id}
             role="listbox"
             onKeyDown={onKey}
-            className="anim-pop fixed z-[80] overflow-y-auto overscroll-contain rounded-[12px] border border-line bg-raised p-1"
+            className="anim-pop fixed z-[80] overflow-hidden rounded-[12px] border border-line bg-raised"
             style={{ ...pos, boxShadow: 'var(--shadow-pop)' }}
           >
-            {opts.map((o, i) => (
-              <div
-                key={`${o.value}-${i}`}
-                data-i={i}
-                role="option"
-                aria-selected={o.value === cur}
-                aria-disabled={o.disabled || undefined}
-                onMouseEnter={() => !o.disabled && setActive(i)}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => choose(o)}
-                className={`flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] py-1.5 pr-2.5 pl-2 text-[13px] ${
-                  o.disabled ? 'cursor-not-allowed opacity-40' : i === active ? 'bg-surface-3 text-ink' : 'text-ink'
-                }`}
-              >
-                <Check className={`h-3.5 w-3.5 flex-none text-accent ${o.value === cur ? '' : 'invisible'}`} />
-                <span className="whitespace-nowrap">{o.label}</span>
+            {showSearch && (
+              <div className="border-b border-line p-1.5" onMouseDown={(e) => e.stopPropagation()}>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+                  <input
+                    autoFocus
+                    value={q}
+                    onChange={(e) => {
+                      setQ(e.target.value)
+                      setActive(0)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        close(true)
+                      } else if (e.key === 'Enter' && visible[active]) {
+                        e.preventDefault()
+                        choose(visible[active])
+                      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        setActive((a) => (a + (e.key === 'ArrowDown' ? 1 : -1) + visible.length) % Math.max(1, visible.length))
+                      }
+                    }}
+                    placeholder="搜索选项…"
+                    className="input input-sm"
+                    style={{ paddingLeft: 26, height: 28, fontSize: 12 }}
+                  />
+                </div>
               </div>
-            ))}
+            )}
+            <div className="overflow-y-auto overscroll-contain p-1" style={{ maxHeight: showSearch ? 268 : 312 }}>
+              {visible.map((o, i) => (
+                <div
+                  key={`${o.value}-${i}`}
+                  data-i={i}
+                  role="option"
+                  aria-selected={o.value === cur}
+                  aria-disabled={o.disabled || undefined}
+                  onMouseEnter={() => !o.disabled && setActive(i)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => choose(o)}
+                  className={`flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] py-1.5 pr-2.5 pl-2 text-[13px] ${
+                    o.disabled ? 'cursor-not-allowed opacity-40' : i === active ? 'bg-surface-3 text-ink' : 'text-ink'
+                  }`}
+                >
+                  <Check className={`h-3.5 w-3.5 flex-none text-accent ${o.value === cur ? '' : 'invisible'}`} />
+                  <span className="whitespace-nowrap">{o.label}</span>
+                </div>
+              ))}
+              {visible.length === 0 && <div className="px-3 py-4 text-center text-[12px] text-ink-3">没有匹配项</div>}
+            </div>
           </div>,
           document.body,
         )}

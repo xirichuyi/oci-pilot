@@ -77,57 +77,100 @@ fn card(i: usize, it: &Item) -> String {
     )
 }
 
-fn card_kb(i: usize) -> Value {
+const TG_PAGE_SIZE: usize = 10;
+
+fn card_kb(i: usize, page: usize) -> Value {
     json!([
         [{ "text": "▶ 开机", "callback_data": format!("a:{}:START", i) }, { "text": "⏹ 关机", "callback_data": format!("c:{}:SOFTSTOP", i) }, { "text": "🔄 重启", "callback_data": format!("c:{}:SOFTRESET", i) }],
-        [{ "text": "🌐 换 IP", "callback_data": format!("c:{}:CHANGEIP", i) }, { "text": "↻ 刷新", "callback_data": format!("i:{}", i) }, { "text": "« 列表", "callback_data": "list" }]
+        [{ "text": "🌐 换 IP", "callback_data": format!("c:{}:CHANGEIP", i) }, { "text": "↻ 刷新", "callback_data": format!("i:{}", i) }, { "text": "« 列表", "callback_data": format!("list:{}", page) }]
     ])
 }
 
-async fn load_items(st: &AppState) -> Vec<Item> {
+async fn load_items(st: &AppState) -> (Vec<Item>, usize) {
     let accounts = st.config.read().await.accounts.clone();
     let mut set = tokio::task::JoinSet::new();
     for acc in accounts {
         set.spawn(async move {
-            let insts = crate::api::instances_for(&acc, &None).await.unwrap_or_default();
-            insts.into_iter().map(|inst| Item { acc: acc.clone(), inst }).collect::<Vec<_>>()
+            match crate::api::instances_for(&acc, &None).await {
+                Ok(insts) => Ok(insts.into_iter().map(|inst| Item { acc: acc.clone(), inst }).collect::<Vec<_>>()),
+                Err(_) => Err(()),
+            }
         });
     }
     let mut out = Vec::new();
-    while let Some(Ok(mut v)) = set.join_next().await {
-        out.append(&mut v);
+    let mut failed = 0usize;
+    while let Some(Ok(res)) = set.join_next().await {
+        match res {
+            Ok(mut v) => out.append(&mut v),
+            Err(_) => failed += 1,
+        }
     }
     out.retain(|i| i.inst.lifecycle_state != "TERMINATED");
     out.sort_by(|a, b| a.acc.label().cmp(&b.acc.label()).then(a.inst.display_name.cmp(&b.inst.display_name)));
-    out
+    (out, failed)
 }
 
-async fn list_text(bot: &mut Bot, st: &AppState) -> (String, Value) {
-    bot.cache = load_items(st).await;
-    if bot.cache.is_empty() {
-        return ("没有实例".into(), json!([]));
+fn render_list_page(cache: &[Item], page: usize, failed: usize) -> (String, Value) {
+    if cache.is_empty() {
+        let msg = if failed > 0 {
+            format!("没有实例（有 {} 个账号连接失败）", failed)
+        } else {
+            "没有实例".into()
+        };
+        return (msg, json!([]));
     }
-    let mut lines = vec![format!("共 {} 台实例：", bot.cache.len())];
+    let total_pages = (cache.len() + TG_PAGE_SIZE - 1) / TG_PAGE_SIZE;
+    let p = page.min(total_pages.saturating_sub(1));
+    let start = p * TG_PAGE_SIZE;
+    let end = (start + TG_PAGE_SIZE).min(cache.len());
+
+    let mut header = format!("共 {} 台实例（第 {}/{} 页）：", cache.len(), p + 1, total_pages);
+    if failed > 0 {
+        header.push_str(&format!("\n⚠️ {} 个账号拉取失败", failed));
+    }
+    let mut lines = vec![header];
     let mut kb = Vec::new();
     let mut row = Vec::new();
-    for (n, it) in bot.cache.iter().enumerate() {
-        let i = n + 1;
+    for idx0 in start..end {
+        let i = idx0 + 1;
+        let it = &cache[idx0];
         lines.push(format!(
-            "{}. {} {} · {}",
+            "{}. {} [{} · {}] {} · {}",
             i,
             state_icon(&it.inst.lifecycle_state),
+            it.acc.label(),
+            it.inst.region,
             it.inst.display_name,
             it.inst.public_ip.as_deref().unwrap_or("无 IP")
         ));
         row.push(json!({ "text": format!("{}", i), "callback_data": format!("i:{}", i) }));
-        if row.len() == 6 {
+        if row.len() == 5 {
             kb.push(Value::Array(std::mem::take(&mut row)));
         }
     }
     if !row.is_empty() {
         kb.push(Value::Array(row));
     }
+    let mut nav = Vec::new();
+    if p > 0 {
+        nav.push(json!({ "text": "⬅️ 上一页", "callback_data": format!("list:{}", p - 1) }));
+    }
+    nav.push(json!({ "text": "↻ 刷新", "callback_data": format!("listr:{}", p) }));
+    if p + 1 < total_pages {
+        nav.push(json!({ "text": "下一页 ➡️", "callback_data": format!("list:{}", p + 1) }));
+    }
+    kb.push(Value::Array(nav));
     (lines.join("\n"), Value::Array(kb))
+}
+
+async fn list_text(bot: &mut Bot, st: &AppState, page: usize, refresh: bool) -> (String, Value) {
+    let mut failed = 0;
+    if refresh || bot.cache.is_empty() {
+        let (items, f) = load_items(st).await;
+        bot.cache = items;
+        failed = f;
+    }
+    render_list_page(&bot.cache, page, failed)
 }
 
 async fn status_text(st: &AppState) -> String {
@@ -204,27 +247,31 @@ async fn do_action(st: &AppState, it: &Item, action: &str) -> String {
 }
 
 async fn handle_callback(bot: &mut Bot, st: &AppState, data: &str, msg_id: i64) {
-    if data == "list" {
-        let (t, kb) = list_text(bot, st).await;
+    if data == "list" || data.starts_with("list:") || data.starts_with("listr:") {
+        let refresh = data == "list" || data.starts_with("listr:");
+        let page: usize = data.split(':').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let (t, kb) = list_text(bot, st, page, refresh).await;
         bot.edit(msg_id, &t, Some(kb)).await;
         return;
     }
     let parts: Vec<&str> = data.split(':').collect();
     let idx: usize = parts.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
     if bot.cache.is_empty() {
-        bot.cache = load_items(st).await;
+        let (items, _) = load_items(st).await;
+        bot.cache = items;
     }
     let Some(it) = idx.checked_sub(1).and_then(|i| bot.cache.get(i)).cloned() else {
         bot.edit(msg_id, "列表已过期，请重新 /list", None).await;
         return;
     };
+    let back_page = idx.saturating_sub(1) / TG_PAGE_SIZE;
     match parts[0] {
         "i" => {
             // refresh this instance
             let fresh = crate::api::instances_for(&it.acc, &Some(it.inst.region.clone())).await.ok().and_then(|l| l.into_iter().find(|x| x.id == it.inst.id));
             let it = Item { inst: fresh.unwrap_or(it.inst), acc: it.acc };
             bot.cache[idx - 1] = it.clone();
-            bot.edit(msg_id, &card(idx, &it), Some(card_kb(idx))).await;
+            bot.edit(msg_id, &card(idx, &it), Some(card_kb(idx, back_page))).await;
         }
         "c" => {
             let action = parts.get(2).copied().unwrap_or("");
@@ -241,7 +288,7 @@ async fn handle_callback(bot: &mut Bot, st: &AppState, data: &str, msg_id: i64) 
             let action = parts.get(2).copied().unwrap_or("");
             bot.edit(msg_id, &format!("{}\n\n⏳ 执行中…", card(idx, &it)), None).await;
             let r = do_action(st, &it, action).await;
-            bot.edit(msg_id, &format!("{}\n\n{}", card(idx, &it), r), Some(card_kb(idx))).await;
+            bot.edit(msg_id, &format!("{}\n\n{}", card(idx, &it), r), Some(card_kb(idx, back_page))).await;
         }
         _ => {}
     }
@@ -251,7 +298,7 @@ async fn handle_text(bot: &mut Bot, st: &AppState, text: &str) {
     let cmd = text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("");
     match cmd {
         "/list" | "/ls" => {
-            let (t, kb) = list_text(bot, st).await;
+            let (t, kb) = list_text(bot, st, 0, true).await;
             bot.send(&t, Some(kb)).await;
         }
         "/status" => bot.send(&status_text(st).await, None).await,

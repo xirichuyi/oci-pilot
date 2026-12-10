@@ -19,7 +19,13 @@ export function useAccRegion(open: boolean, opts: { withAd?: boolean; initialAcc
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
-  const accountId = acc || (app.scope !== 'ALL' ? app.scope : app.accounts[0]?.id ?? '')
+  const firstHealthy =
+    app.accounts.find((a) => {
+      const s = app.health[a.id]?.status
+      return !s || s === 'ALIVE' || s === 'RATE_LIMITED'
+    }) ?? app.accounts[0]
+  const scopedSingle = app.scope !== 'ALL' && !app.scope.startsWith('GROUP:') ? app.scope : null
+  const accountId = acc || scopedSingle || firstHealthy?.id || ''
   const account = app.accounts.find((a) => a.id === accountId)
   const regions = account?.subscribed_regions?.length ? account.subscribed_regions : account ? [account.region] : []
   const reg = regions.includes(region) ? region : regions[0] ?? ''
@@ -47,12 +53,17 @@ export function AccRegionFields({ s, withAd }: { s: ReturnType<typeof useAccRegi
   return (
     <div className={`grid gap-3 ${withAd ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
       <Field label="账号">
-        <Select className="select" value={s.accountId} onChange={(e) => s.setAcc(e.target.value)}>
-          {app.accounts.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.tenancy_name || a.name}
-            </option>
-          ))}
+        <Select className="select" searchable value={s.accountId} onChange={(e) => s.setAcc(e.target.value)}>
+          {app.accounts.map((a) => {
+            const st = app.health[a.id]?.status
+            const offline = st === 'AUTH_FAILED' || st === 'ERROR'
+            return (
+              <option key={a.id} value={a.id} disabled={offline && a.id !== s.accountId}>
+                {a.tenancy_name || a.name}
+                {offline ? '（离线）' : ''}
+              </option>
+            )
+          })}
         </Select>
       </Field>
       <Field label="区域">

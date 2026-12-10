@@ -3,9 +3,9 @@ import { Plus, RefreshCw, ShieldHalf, Trash2 } from 'lucide-react'
 import { api2, NsgInfo, VcnInfo } from '../../api2'
 import { useApp } from '../../app/store'
 import { fmtTime } from '../../lib/format'
-import { errMsg, fanout, useAsync } from '../../lib/hooks'
+import { errMsg, useFanout } from '../../lib/hooks'
 import { Route, setQuery } from '../../lib/router'
-import { EmptyState, ErrorBanner, Field, PageHeader, SearchInput } from '../../ui/bits'
+import { EmptyState, ErrorsBanner, Field, LoadProgress, PageHeader, SearchInput } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
 import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
@@ -19,9 +19,18 @@ export function NsgPage({ route }: { route: Route }) {
   const app = useApp()
   const toast = useToast()
   const q = route.query.get('q') ?? ''
+  const [accFilter, setAccFilter] = useState('ALL')
   const ids = app.scopedIds
-  const { data, loading, error, reload } = useAsync(() => fanout(ids, (id) => api2.listNsgs(id)), [ids.join(',')])
-  const rows = useMemo(() => (data?.rows ?? []).filter((r) => !q || `${r.display_name} ${r.vcn_name}`.toLowerCase().includes(q.toLowerCase())), [data, q])
+  const { rows: rawRows, errors, loading, progress, reload } = useFanout('nsgs', ids, (id) => api2.listNsgs(id))
+  const rows = useMemo(
+    () =>
+      rawRows.filter(
+        (r) =>
+          (accFilter === 'ALL' || r.account_id === accFilter) &&
+          (!q || `${r.display_name} ${r.vcn_name} ${app.accountName(r.account_id)}`.toLowerCase().includes(q.toLowerCase())),
+      ),
+    [rawRows, accFilter, q, app],
+  )
   const [edit, setEdit] = useState<Row | null>(null)
   const [create, setCreate] = useState(false)
   const [del, setDel] = useState<Row | null>(null)
@@ -58,6 +67,16 @@ export function NsgPage({ route }: { route: Route }) {
         description="作用在单块网卡上的防火墙规则，比安全列表更精细：同一子网里的不同实例可以开放不同端口。在实例「网卡与 IP」页里关联。"
         actions={
           <>
+            {ids.length > 1 && (
+              <Select className="select input-sm w-auto" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} aria-label="按账号筛选">
+                <option value="ALL">全部账号 ({ids.length})</option>
+                {ids.map((id) => (
+                  <option key={id} value={id}>
+                    {app.accountName(id)}
+                  </option>
+                ))}
+              </Select>
+            )}
             <button className="btn" onClick={() => reload()} disabled={loading}>
               <RefreshCw className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
@@ -67,8 +86,9 @@ export function NsgPage({ route }: { route: Route }) {
           </>
         }
       />
-      {error && <ErrorBanner error={error} onRetry={() => reload()} />}
-      {!loading && (data?.rows ?? []).length === 0 ? (
+      <LoadProgress done={progress.done} total={progress.total} loading={loading} />
+      <ErrorsBanner errors={errors} label={app.accountName} onRetry={reload} />
+      {!loading && rawRows.length === 0 && errors.length === 0 ? (
         <EmptyState
           icon={ShieldHalf}
           title="还没有网络安全组"
@@ -84,7 +104,7 @@ export function NsgPage({ route }: { route: Route }) {
           rows={rows}
           columns={columns}
           rowKey={(r) => `${r.account_id}/${r.id}`}
-          loading={loading && !data}
+          loading={loading && rawRows.length === 0}
           onRowClick={setEdit}
           defaultSort={{ id: 'name', dir: 1 }}
           toolbar={<SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="名称、VCN…" width={220} />}
@@ -99,10 +119,10 @@ export function NsgPage({ route }: { route: Route }) {
         onSave={(ingress, egress) => api2.replaceNsgRules(edit!.account_id, edit!.id, edit!.region, ingress, egress)}
         onSaved={() => {
           setEdit(null)
-          reload(true)
+          reload()
         }}
       />
-      <CreateNsgDialog open={create} onClose={() => setCreate(false)} onDone={() => reload(true)} />
+      <CreateNsgDialog open={create} onClose={() => setCreate(false)} onDone={() => reload()} />
       <ConfirmDialog
         open={Boolean(del)}
         tone="danger"
@@ -114,7 +134,7 @@ export function NsgPage({ route }: { route: Route }) {
           del &&
           api2
             .deleteNsg(del.account_id, del.id, del.region)
-            .then(() => (toast('已删除'), setDel(null), reload(true)))
+            .then(() => (toast('已删除'), setDel(null), reload()))
             .catch((e) => toast(errMsg(e), { isErr: true }))
         }
       >
