@@ -87,6 +87,8 @@ export interface GrabJobView {
   status: 'RUNNING' | 'SUCCEEDED' | 'STOPPED' | 'FAILED'
   attempts: number
   started_at: string
+  next_retry_at?: string | null
+  last_error?: string | null
   created_instance_id?: string | null
   public_ip?: string | null
   logs: string[]
@@ -187,6 +189,7 @@ export const api = {
     cloud_init_script?: string
   }) => req<GrabJobView>('/grabber/jobs', { method: 'POST', body: JSON.stringify(payload) }),
   stopGrabJob: (jobId: string) => req(`/grabber/jobs/${jobId}/stop`, { method: 'POST' }),
+  deleteGrabJob: (jobId: string) => req(`/grabber/jobs/${jobId}`, { method: 'DELETE' }),
 
   getNotify: () => req<NotifyConfig>('/notify'),
   updateNotify: (cfg: NotifyConfig) =>

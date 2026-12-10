@@ -106,6 +106,7 @@ pub fn build_router(state: AppState) -> Router {
         // Grabber
         .route("/grabber/jobs", get(list_grab_jobs).post(start_grab_job))
         .route("/grabber/jobs/{job_id}/stop", post(stop_grab_job))
+        .route("/grabber/jobs/{job_id}", delete(delete_grab_job))
         // Notifications
         .route("/notify", get(get_notify).put(update_notify))
         .route("/notify/test", post(test_notify));
@@ -546,6 +547,14 @@ async fn stop_grab_job(
 ) -> ApiResult<Value> {
     state.grabber.stop_job(&job_id).await?;
     Ok(Json(json!({ "stopped": job_id })))
+}
+
+async fn delete_grab_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> ApiResult<Value> {
+    state.grabber.delete_job(&job_id).await?;
+    Ok(Json(json!({ "deleted": job_id })))
 }
 
 async fn get_notify(State(state): State<AppState>) -> ApiResult<NotifyConfig> {

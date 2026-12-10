@@ -1,22 +1,44 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Copy, Play, Power, RefreshCw, RotateCw, Search, Sliders, Square, Trash2 } from 'lucide-react'
 import { api, InstanceInfo } from '../api'
+import { Modal, SkeletonTable } from './ui/Primitives'
+
+interface ToastOpts {
+  isErr?: boolean
+  actionLabel?: string
+  onAction?: () => void
+}
 
 interface Props {
   accountId: string | null
   instances: InstanceInfo[]
   loading: boolean
-  onRefresh: () => void
-  onToast: (msg: string, isErr?: boolean) => void
+  onRefresh: (silent?: boolean) => void
+  onToast: (msg: string, opts?: ToastOpts) => void
 }
+
+const TRANSITIONAL = new Set(['STARTING', 'STOPPING', 'PROVISIONING', 'UPDATING', 'TERMINATING'])
 
 export function InstancesTab({ accountId, instances, loading, onRefresh, onToast }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [resizeTarget, setResizeTarget] = useState<InstanceInfo | null>(null)
+  const [terminateTarget, setTerminateTarget] = useState<InstanceInfo | null>(null)
+  const [preserveVol, setPreserveVol] = useState(false)
   const [ocpus, setOcpus] = useState(2)
   const [mem, setMem] = useState(12)
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'STOPPED'>('ALL')
+
+  const hasTransitional = useMemo(
+    () => instances.some((i) => TRANSITIONAL.has(i.lifecycle_state)),
+    [instances],
+  )
+
+  useEffect(() => {
+    if (!hasTransitional || !accountId) return
+    const timer = setInterval(() => onRefresh(true), 5000)
+    return () => clearInterval(timer)
+  }, [hasTransitional, accountId, onRefresh])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -35,14 +57,18 @@ export function InstancesTab({ accountId, instances, loading, onRefresh, onToast
     )
   }
 
+  if (loading && instances.length === 0) {
+    return <SkeletonTable />
+  }
+
   const doAction = async (instId: string, action: string, label: string) => {
     setBusyId(instId)
     try {
       await api.instanceAction(accountId, instId, action)
-      onToast(`已发送「${label}」指令`)
-      setTimeout(onRefresh, 2000)
+      onToast(`已发送「${label}」指令，状态将自动同步`)
+      setTimeout(() => onRefresh(true), 1500)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setBusyId(null)
     }
@@ -52,10 +78,13 @@ export function InstancesTab({ accountId, instances, loading, onRefresh, onToast
     setBusyId(instId)
     try {
       const res = await api.changeIp(accountId, instId)
-      onToast(`换 IP 成功：${res.old_ip || '无'} → ${res.new_ip}`)
-      onRefresh()
+      onToast(`公网 IP 已更换：${res.old_ip || '无'} → ${res.new_ip}`, {
+        actionLabel: '复制新 IP',
+        onAction: () => navigator.clipboard.writeText(res.new_ip),
+      })
+      onRefresh(true)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setBusyId(null)
     }
@@ -66,25 +95,27 @@ export function InstancesTab({ accountId, instances, loading, onRefresh, onToast
     setBusyId(resizeTarget.id)
     try {
       await api.resizeInstance(accountId, resizeTarget.id, ocpus, mem)
-      onToast(`已提交变配请求：${ocpus}C / ${mem}G`)
+      onToast(`已提交变配请求：${ocpus}C / ${mem}G，实例将短暂重启`)
       setResizeTarget(null)
-      setTimeout(onRefresh, 2500)
+      setTimeout(() => onRefresh(true), 1500)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setBusyId(null)
     }
   }
 
-  const doTerminate = async (inst: InstanceInfo) => {
-    if (!confirm(`确定要永久删除实例「${inst.display_name}」吗？（不保留引导卷）`)) return
-    setBusyId(inst.id)
+  const doTerminate = async () => {
+    if (!terminateTarget) return
+    const target = terminateTarget
+    setBusyId(target.id)
     try {
-      await api.terminateInstance(accountId, inst.id, false)
-      onToast(`已提交删除实例 ${inst.display_name}`)
-      setTimeout(onRefresh, 2500)
+      await api.terminateInstance(accountId, target.id, preserveVol)
+      onToast(`已提交删除实例「${target.display_name}」`)
+      setTerminateTarget(null)
+      setTimeout(() => onRefresh(true), 1500)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setBusyId(null)
     }
@@ -96,9 +127,16 @@ export function InstancesTab({ accountId, instances, loading, onRefresh, onToast
         <div className="srf-chead">
           <div>
             <h2 className="srf-ctitle">实例列表</h2>
-            <p className="srf-csub">一键换公网 IP、在线升降配、电源控制与 SSH 快速连接</p>
+            <p className="srf-csub">
+              一键换公网 IP、在线升降配、电源控制与 SSH 快速连接
+              {hasTransitional && (
+                <span className="ml-2 font-medium" style={{ color: 'var(--srf-warn)' }}>
+                  · 检测到状态变更，正每 5 秒自动同步
+                </span>
+              )}
+            </p>
           </div>
-          <button onClick={onRefresh} disabled={loading} className="srf-btn srf-btn-sm">
+          <button onClick={() => onRefresh(false)} disabled={loading} className="srf-btn srf-btn-sm">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             刷新列表
           </button>
@@ -218,7 +256,14 @@ export function InstancesTab({ accountId, instances, loading, onRefresh, onToast
                         <button disabled={busy} onClick={() => doAction(inst.id, 'SOFTRESET', '重启')} className="srf-btn srf-btn-sm">
                           <Power className="h-3 w-3" /> 重启
                         </button>
-                        <button disabled={busy} onClick={() => doTerminate(inst)} className="srf-btn srf-btn-danger srf-btn-sm">
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            setPreserveVol(false)
+                            setTerminateTarget(inst)
+                          }}
+                          className="srf-btn srf-btn-danger srf-btn-sm"
+                        >
                           <Trash2 className="h-3 w-3" />
                         </button>
                       </div>
@@ -231,58 +276,86 @@ export function InstancesTab({ accountId, instances, loading, onRefresh, onToast
         )}
       </div>
 
-      {resizeTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="srf-card srf-pad w-full max-w-md" style={{ background: 'var(--srf-raised)', boxShadow: 'var(--srf-tip-shadow)' }}>
-            <h3 className="srf-ctitle">在线升降配：{resizeTarget.display_name}</h3>
-            <p className="srf-csub mt-1">
-              Always Free 免费上限为 4 OCPU / 24 GB，提交后实例将短暂重启生效。
-            </p>
-            <div className="mt-5 space-y-4">
-              <div>
-                <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                  OCPU 核数 ({ocpus} 核)
-                </label>
-                <input
-                  type="range"
-                  min={1}
-                  max={4}
-                  step={1}
-                  value={ocpus}
-                  onChange={(e) => {
-                    const v = Number(e.target.value)
-                    setOcpus(v)
-                    setMem(v * 6)
-                  }}
-                  className="mt-2 w-full"
-                  style={{ accentColor: 'var(--srf-accent)' }}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                  内存大小 (GB)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={64}
-                  value={mem}
-                  onChange={(e) => setMem(Number(e.target.value))}
-                  className="srf-input mt-1"
-                />
-              </div>
-            </div>
-            <div className="mt-6 flex justify-end gap-2">
-              <button onClick={() => setResizeTarget(null)} className="srf-btn">
-                取消
-              </button>
-              <button onClick={doResize} className="srf-btn srf-btn-primary">
-                确认变配
-              </button>
-            </div>
+      <Modal
+        open={Boolean(resizeTarget)}
+        title={`在线升降配：${resizeTarget?.display_name ?? ''}`}
+        subtitle="Always Free 免费上限为 4 OCPU / 24 GB，提交后实例将短暂重启生效。"
+        onClose={() => setResizeTarget(null)}
+        footer={
+          <>
+            <button onClick={() => setResizeTarget(null)} className="srf-btn">取消</button>
+            <button onClick={doResize} disabled={Boolean(busyId)} className="srf-btn srf-btn-primary">
+              确认变配
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
+              OCPU 核数 ({ocpus} 核)
+            </label>
+            <input
+              type="range"
+              min={1}
+              max={4}
+              step={1}
+              value={ocpus}
+              onChange={(e) => {
+                const v = Number(e.target.value)
+                setOcpus(v)
+                setMem(v * 6)
+              }}
+              className="mt-2 w-full"
+              style={{ accentColor: 'var(--srf-accent)' }}
+            />
+          </div>
+          <div>
+            <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
+              内存大小 (GB)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={64}
+              value={mem}
+              onChange={(e) => setMem(Number(e.target.value))}
+              className="srf-input mt-1"
+            />
           </div>
         </div>
-      )}
+      </Modal>
+
+      <Modal
+        open={Boolean(terminateTarget)}
+        title="确认删除实例"
+        subtitle={`将永久终止「${terminateTarget?.display_name ?? ''}」(${terminateTarget?.public_ip || '无公网 IP'})`}
+        onClose={() => setTerminateTarget(null)}
+        footer={
+          <>
+            <button onClick={() => setTerminateTarget(null)} className="srf-btn">取消</button>
+            <button onClick={doTerminate} disabled={Boolean(busyId)} className="srf-btn srf-btn-danger">
+              永久删除
+            </button>
+          </>
+        }
+      >
+        <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+          <input
+            type="checkbox"
+            checked={preserveVol}
+            onChange={(e) => setPreserveVol(e.target.checked)}
+            className="mt-1"
+            style={{ accentColor: 'var(--srf-accent)' }}
+          />
+          <span>
+            <strong>保留引导卷</strong>
+            <span className="block text-xs" style={{ color: 'var(--srf-ink-3)' }}>
+              勾选后硬盘数据会保留（但会继续占用 200GB 免费存储额度）；不勾选则连同硬盘一起删除释放额度。
+            </span>
+          </span>
+        </label>
+      </Modal>
     </section>
   )
 }

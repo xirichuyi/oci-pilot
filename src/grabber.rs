@@ -4,11 +4,13 @@ use crate::oci::{OciClient, compute, identity, network};
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -75,6 +77,10 @@ pub struct GrabJobView {
     pub status: String, // "RUNNING" | "SUCCEEDED" | "STOPPED" | "FAILED"
     pub attempts: u64,
     pub started_at: String,
+    #[serde(default)]
+    pub next_retry_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
     pub created_instance_id: Option<String>,
     pub public_ip: Option<String>,
     pub logs: Vec<String>,
@@ -89,7 +95,7 @@ struct GrabJobState {
 impl GrabJobState {
     fn push_log(&mut self, msg: String) {
         let line = format!("[{}] {}", Utc::now().format("%H:%M:%S"), msg);
-        if self.logs.len() >= 100 {
+        if self.logs.len() >= 120 {
             self.logs.pop_front();
         }
         self.logs.push_back(line);
@@ -97,12 +103,60 @@ impl GrabJobState {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct GrabberManager {
     jobs: Arc<RwLock<HashMap<String, GrabJobState>>>,
+    store_path: PathBuf,
+}
+
+impl Default for GrabberManager {
+    fn default() -> Self {
+        let store_path = std::env::var("OCI_PILOT_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("data"))
+            .join("jobs.json");
+        let mut map = HashMap::new();
+        if let Ok(raw) = fs::read_to_string(&store_path) {
+            if let Ok(saved) = serde_json::from_str::<Vec<GrabJobView>>(&raw) {
+                for mut v in saved {
+                    if v.status == "RUNNING" {
+                        v.status = "STOPPED".to_string();
+                        v.next_retry_at = None;
+                        v.logs.push("[恢复] 服务重启后任务已暂停，可点击重跑继续".to_string());
+                    }
+                    let logs = VecDeque::from(v.logs.clone());
+                    map.insert(
+                        v.id.clone(),
+                        GrabJobState {
+                            view: v,
+                            logs,
+                            handle: None,
+                        },
+                    );
+                }
+            }
+        }
+        Self {
+            jobs: Arc::new(RwLock::new(map)),
+            store_path,
+        }
+    }
 }
 
 impl GrabberManager {
+    async fn persist(&self) {
+        let views: Vec<GrabJobView> = {
+            let g = self.jobs.read().await;
+            g.values().map(|s| s.view.clone()).collect()
+        };
+        if let Some(parent) = self.store_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&views) {
+            let _ = fs::write(&self.store_path, json);
+        }
+    }
+
     pub async fn list_jobs(&self) -> Vec<GrabJobView> {
         let guard = self.jobs.read().await;
         let mut list: Vec<GrabJobView> = guard.values().map(|j| j.view.clone()).collect();
@@ -111,15 +165,32 @@ impl GrabberManager {
     }
 
     pub async fn stop_job(&self, job_id: &str) -> Result<()> {
-        let mut guard = self.jobs.write().await;
-        let job = guard.get_mut(job_id).context("Grab job not found")?;
-        if let Some(h) = job.handle.take() {
-            h.abort();
+        {
+            let mut guard = self.jobs.write().await;
+            let job = guard.get_mut(job_id).context("Grab job not found")?;
+            if let Some(h) = job.handle.take() {
+                h.abort();
+            }
+            if job.view.status == "RUNNING" {
+                job.view.status = "STOPPED".to_string();
+                job.view.next_retry_at = None;
+                job.push_log("任务已手动停止".to_string());
+            }
         }
-        if job.view.status == "RUNNING" {
-            job.view.status = "STOPPED".to_string();
-            job.push_log("任务已手动停止".to_string());
+        self.persist().await;
+        Ok(())
+    }
+
+    pub async fn delete_job(&self, job_id: &str) -> Result<()> {
+        {
+            let mut guard = self.jobs.write().await;
+            if let Some(mut job) = guard.remove(job_id) {
+                if let Some(h) = job.handle.take() {
+                    h.abort();
+                }
+            }
         }
+        self.persist().await;
         Ok(())
     }
 
@@ -157,18 +228,9 @@ impl GrabberManager {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Canonical Ubuntu");
                 let imgs = compute::list_images(&client, &req.shape, Some(os)).await?;
-                imgs.into_iter()
+                imgs.iter()
                     .find(|i| !i.display_name.contains("Minimal"))
-                    .or_else(|| None)
-                    .or_else(|| {
-                        // fallback if only minimal exists
-                        None
-                    });
-                let imgs2 = compute::list_images(&client, &req.shape, Some(os)).await?;
-                imgs2
-                    .iter()
-                    .find(|i| !i.display_name.contains("Minimal"))
-                    .or_else(|| imgs2.first())
+                    .or_else(|| imgs.first())
                     .context("No compatible OS image found for shape")?
                     .id
                     .clone()
@@ -182,10 +244,14 @@ impl GrabberManager {
             .unwrap_or_default();
 
         let job_id = Uuid::new_v4().to_string();
+        let display_acc_name = account
+            .tenancy_name
+            .clone()
+            .unwrap_or_else(|| account.name.clone());
         let view = GrabJobView {
             id: job_id.clone(),
             account_id: account.id.clone(),
-            account_name: account.name.clone(),
+            account_name: display_acc_name.clone(),
             region: account.region.clone(),
             display_name: req.display_name.clone(),
             shape: req.shape.clone(),
@@ -196,6 +262,8 @@ impl GrabberManager {
             status: "RUNNING".to_string(),
             attempts: 0,
             started_at: Utc::now().to_rfc3339(),
+            next_retry_at: None,
+            last_error: None,
             created_instance_id: None,
             public_ip: None,
             logs: vec![],
@@ -215,6 +283,7 @@ impl GrabberManager {
             ads.len()
         ));
 
+        let manager_clone = self.clone();
         let jobs_arc = self.jobs.clone();
         let job_id_clone = job_id.clone();
         let interval_sec = req.interval_sec.max(10);
@@ -227,10 +296,7 @@ impl GrabberManager {
                     attempt += 1;
                     let mut metadata = serde_json::Map::new();
                     if !ssh_key.trim().is_empty() {
-                        metadata.insert(
-                            "ssh_authorized_keys".to_string(),
-                            json!(ssh_key.trim()),
-                        );
+                        metadata.insert("ssh_authorized_keys".to_string(), json!(ssh_key.trim()));
                     }
                     if let Some(ref script) = cloud_init {
                         metadata.insert(
@@ -276,6 +342,8 @@ impl GrabberManager {
                                 if let Some(j) = g.get_mut(&job_id_clone) {
                                     j.view.attempts = attempt;
                                     j.view.status = "SUCCEEDED".to_string();
+                                    j.view.next_retry_at = None;
+                                    j.view.last_error = None;
                                     j.view.created_instance_id = Some(inst_id.clone());
                                     j.push_log(format!(
                                         "🎉 第 #{} 次抢机成功! AD={} | OCID={}",
@@ -283,8 +351,8 @@ impl GrabberManager {
                                     ));
                                 }
                             }
+                            manager_clone.persist().await;
 
-                            // Fetch public IP after 15s
                             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                             let mut pub_ip = None;
                             if let Ok(insts) = compute::list_instances_enriched(&client).await {
@@ -301,10 +369,11 @@ impl GrabberManager {
                                     }
                                 }
                             }
+                            manager_clone.persist().await;
 
                             let msg = format!(
                                 "账号: {} ({})\n规格: {} ({}C/{}G)\n可用域: {}\n实例 OCID: `{}`\n公网 IP: `{}`",
-                                account.name,
+                                display_acc_name,
                                 account.region,
                                 req.shape,
                                 req.ocpus,
@@ -324,36 +393,49 @@ impl GrabberManager {
                                 .unwrap_or("Unknown error")
                                 .to_string();
                             let status = resp.status;
+                            let wait_sec: u64 = if status == 429 {
+                                90
+                            } else {
+                                let jitter: u64 = rand::rng().random_range(0..10);
+                                interval_sec + jitter
+                            };
+                            let next_at = (Utc::now() + Duration::seconds(wait_sec as i64)).to_rfc3339();
+
                             {
                                 let mut g = jobs_arc.write().await;
                                 if let Some(j) = g.get_mut(&job_id_clone) {
                                     j.view.attempts = attempt;
+                                    j.view.last_error = Some(format!("HTTP {}: {}", status, msg));
+                                    j.view.next_retry_at = Some(next_at);
                                     j.push_log(format!("#{} [{}] HTTP {}: {}", attempt, ad, status, msg));
                                 }
                             }
 
-                            if status == 429 {
-                                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
-                            } else if status == 400 || status == 401 || status == 403 || status == 404 {
-                                let mut g = jobs_arc.write().await;
-                                if let Some(j) = g.get_mut(&job_id_clone) {
-                                    j.view.status = "FAILED".to_string();
-                                    j.push_log("遇到不可重试错误，任务停止".to_string());
+                            if status == 400 || status == 401 || status == 403 || status == 404 {
+                                {
+                                    let mut g = jobs_arc.write().await;
+                                    if let Some(j) = g.get_mut(&job_id_clone) {
+                                        j.view.status = "FAILED".to_string();
+                                        j.view.next_retry_at = None;
+                                        j.push_log("遇到不可重试错误，任务停止".to_string());
+                                    }
                                 }
+                                manager_clone.persist().await;
                                 return;
-                            } else {
-                                let jitter: u64 = rand::rng().random_range(0..10);
-                                tokio::time::sleep(std::time::Duration::from_secs(
-                                    interval_sec + jitter,
-                                ))
-                                .await;
                             }
+                            if attempt % 5 == 0 {
+                                manager_clone.persist().await;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(wait_sec)).await;
                         }
                         Err(err) => {
+                            let next_at = (Utc::now() + Duration::seconds(interval_sec as i64)).to_rfc3339();
                             {
                                 let mut g = jobs_arc.write().await;
                                 if let Some(j) = g.get_mut(&job_id_clone) {
                                     j.view.attempts = attempt;
+                                    j.view.last_error = Some(format!("网络异常: {}", err));
+                                    j.view.next_retry_at = Some(next_at);
                                     j.push_log(format!("#{} [{}] 网络异常: {}", attempt, ad, err));
                                 }
                             }
@@ -367,6 +449,7 @@ impl GrabberManager {
         state.handle = Some(handle);
         let initial_view = state.view.clone();
         self.jobs.write().await.insert(job_id, state);
+        self.persist().await;
         Ok(initial_view)
     }
 }

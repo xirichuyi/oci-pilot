@@ -1,13 +1,21 @@
 import { useState } from 'react'
 import { Activity, RefreshCw } from 'lucide-react'
 import { api, FreeTierAudit, HealthReport } from '../api'
+import { SkeletonKpis } from './ui/Primitives'
+
+interface ToastOpts {
+  isErr?: boolean
+  actionLabel?: string
+  onAction?: () => void
+}
 
 interface Props {
   accountId: string | null
   audit: FreeTierAudit | null
   loadingAudit: boolean
   onRefreshAudit: () => void
-  onToast: (msg: string, isErr?: boolean) => void
+  onHealthUpdate: (reports: HealthReport[]) => void
+  onToast: (msg: string, opts?: ToastOpts) => void
 }
 
 function QuotaDonut({ used, limit, label }: { used: number; limit: number; label: string }) {
@@ -23,14 +31,7 @@ function QuotaDonut({ used, limit, label }: { used: number; limit: number; label
   return (
     <div className="relative mx-auto flex items-center justify-center" style={{ width: size, height: size }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <circle
-          cx={c}
-          cy={c}
-          r={rMid}
-          fill="none"
-          stroke="var(--srf-well)"
-          strokeWidth={rOut - rIn}
-        />
+        <circle cx={c} cy={c} r={rMid} fill="none" stroke="var(--srf-well)" strokeWidth={rOut - rIn} />
         <circle
           cx={c}
           cy={c}
@@ -59,7 +60,7 @@ function QuotaDonut({ used, limit, label }: { used: number; limit: number; label
   )
 }
 
-export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, onToast }: Props) {
+export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, onHealthUpdate, onToast }: Props) {
   const [reports, setReports] = useState<HealthReport[]>([])
   const [probing, setProbing] = useState(false)
   const [focusKpi, setFocusKpi] = useState<'arm' | 'mem' | 'disk' | 'inst'>('arm')
@@ -69,12 +70,17 @@ export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, on
     try {
       const res = await api.healthAll()
       setReports(res)
+      onHealthUpdate(res)
       onToast(`已完成 ${res.length} 个账号探活`)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setProbing(false)
     }
+  }
+
+  if (loadingAudit && !audit) {
+    return <SkeletonKpis />
   }
 
   return (
@@ -239,7 +245,7 @@ export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, on
                   className="rounded-xl border border-dashed p-8 text-center text-sm"
                   style={{ borderColor: 'var(--srf-line-strong)', color: 'var(--srf-ink-3)' }}
                 >
-                  点击右上角「一键全账号探活」，实时检测所有已导入甲骨文账号的 API 连通性与存活状态。
+                  点击右上角「一键全账号探活」，实时检测所有已导入甲骨文账号的 API 连通性与存活状态，结果会同步显示在顶部账号切换器中。
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -285,7 +291,7 @@ export function OverviewTab({ accountId, audit, loadingAudit, onRefreshAudit, on
         </>
       ) : (
         <div className="srf-card srf-pad text-center text-sm" style={{ color: 'var(--srf-ink-3)' }}>
-          {accountId ? '正在加载当前账号免费资源审计...' : '请先前往「账号与通知」导入至少一个甲骨文账号。'}
+          请先前往「账号通知」导入至少一个甲骨文账号。
         </div>
       )}
     </div>

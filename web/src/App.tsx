@@ -15,6 +15,7 @@ import {
   api,
   BootVolumeInfo,
   FreeTierAudit,
+  HealthReport,
   InstanceInfo,
   SecurityListInfo,
 } from './api'
@@ -23,6 +24,7 @@ import { InstancesTab } from './components/InstancesTab'
 import { GrabberTab } from './components/GrabberTab'
 import { NetworkTab, StorageTab } from './components/NetworkStorageTabs'
 import { SettingsTab } from './components/SettingsTab'
+import { AccountSwitcher, ToastItem, ToastStack } from './components/ui/Primitives'
 
 type Tab = 'overview' | 'instances' | 'grabber' | 'network' | 'storage' | 'settings'
 type Theme = 'light' | 'dark'
@@ -54,7 +56,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview')
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null)
-  const [toast, setToast] = useState<{ msg: string; isErr?: boolean } | null>(null)
+  const [healthMap, setHealthMap] = useState<Record<string, string>>({})
+  const [toasts, setToasts] = useState<ToastItem[]>([])
 
   const [audit, setAudit] = useState<FreeTierAudit | null>(null)
   const [instances, setInstances] = useState<InstanceInfo[]>([])
@@ -62,10 +65,22 @@ export default function App() {
   const [volumes, setVolumes] = useState<BootVolumeInfo[]>([])
   const [loading, setLoading] = useState(false)
 
-  const showToast = useCallback((msg: string, isErr = false) => {
-    setToast({ msg, isErr })
-    setTimeout(() => setToast(null), 4000)
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
+
+  const showToast = useCallback(
+    (msg: string, opts?: { isErr?: boolean; actionLabel?: string; onAction?: () => void }) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      setToasts((prev) => [...prev.slice(-3), { id, msg, ...opts }])
+      if (!opts?.isErr) {
+        setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id))
+        }, opts?.actionLabel ? 8000 : 4500)
+      }
+    },
+    [],
+  )
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -76,7 +91,7 @@ export default function App() {
         return list[0]?.id ?? null
       })
     } catch (e: unknown) {
-      showToast(e instanceof Error ? e.message : String(e), true)
+      showToast(e instanceof Error ? e.message : String(e), { isErr: true })
     }
   }, [showToast])
 
@@ -84,9 +99,17 @@ export default function App() {
     loadAccounts()
   }, [loadAccounts])
 
+  const handleSelectAccount = useCallback((id: string) => {
+    setSelectedAccountId(id)
+    setAudit(null)
+    setInstances([])
+    setSecLists([])
+    setVolumes([])
+  }, [])
+
   const loadAccountData = useCallback(
-    async (accId: string, activeTab: Tab) => {
-      setLoading(true)
+    async (accId: string, activeTab: Tab, silent = false) => {
+      if (!silent) setLoading(true)
       try {
         if (activeTab === 'overview') {
           setAudit(await api.audit(accId))
@@ -98,9 +121,9 @@ export default function App() {
           setVolumes(await api.listBootVolumes(accId))
         }
       } catch (e: unknown) {
-        showToast(e instanceof Error ? e.message : String(e), true)
+        if (!silent) showToast(e instanceof Error ? e.message : String(e), { isErr: true })
       } finally {
-        setLoading(false)
+        if (!silent) setLoading(false)
       }
     },
     [showToast],
@@ -111,6 +134,12 @@ export default function App() {
       loadAccountData(selectedAccountId, tab)
     }
   }, [selectedAccountId, tab, loadAccountData])
+
+  const handleHealthUpdate = useCallback((reports: HealthReport[]) => {
+    const map: Record<string, string> = {}
+    for (const r of reports) map[r.account_id] = r.status
+    setHealthMap((prev) => ({ ...prev, ...map }))
+  }, [])
 
   const activeAccount = accounts.find((a) => a.id === selectedAccountId) ?? null
 
@@ -137,35 +166,20 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <select
-              value={selectedAccountId || ''}
-              onChange={(e) => setSelectedAccountId(e.target.value || null)}
-              className="srf-select"
-              style={{ width: 'auto', minWidth: 230, padding: '6px 10px' }}
-            >
-              {accounts.length === 0 && <option value="">未配置账号</option>}
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.tenancy_name || a.name}
-                  {a.user_email ? ` · ${a.user_email}` : ''} ({a.region})
-                </option>
-              ))}
-            </select>
+            <AccountSwitcher
+              accounts={accounts}
+              selectedId={selectedAccountId}
+              healthMap={healthMap}
+              onSelect={handleSelectAccount}
+              onAddNew={() => setTab('settings')}
+            />
 
             <div role="group" aria-label="Theme" className="srf-seg">
-              <button
-                type="button"
-                aria-pressed={theme === 'light'}
-                onClick={() => setTheme('light')}
-              >
+              <button type="button" aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>
                 <Sun className="h-3.5 w-3.5" />
                 Day
               </button>
-              <button
-                type="button"
-                aria-pressed={theme === 'dark'}
-                onClick={() => setTheme('dark')}
-              >
+              <button type="button" aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>
                 <Moon className="h-3.5 w-3.5" />
                 Night
               </button>
@@ -204,12 +218,7 @@ export default function App() {
             {navItems.map((item) => {
               const Icon = item.icon
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={tab === item.id}
-                  onClick={() => setTab(item.id)}
-                >
+                <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)}>
                   <Icon className="h-3.5 w-3.5" />
                   {item.label}
                 </button>
@@ -224,6 +233,7 @@ export default function App() {
             audit={audit}
             loadingAudit={loading}
             onRefreshAudit={() => selectedAccountId && loadAccountData(selectedAccountId, 'overview')}
+            onHealthUpdate={handleHealthUpdate}
             onToast={showToast}
           />
         )}
@@ -232,7 +242,7 @@ export default function App() {
             accountId={selectedAccountId}
             instances={instances}
             loading={loading}
-            onRefresh={() => selectedAccountId && loadAccountData(selectedAccountId, 'instances')}
+            onRefresh={(silent) => selectedAccountId && loadAccountData(selectedAccountId, 'instances', silent)}
             onToast={showToast}
           />
         )}
@@ -260,19 +270,7 @@ export default function App() {
         )}
       </main>
 
-      {toast && (
-        <div
-          className="fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-3 text-sm font-medium"
-          style={{
-            background: 'var(--srf-raised)',
-            borderColor: toast.isErr ? 'var(--srf-bad)' : 'var(--srf-good)',
-            color: toast.isErr ? 'var(--srf-bad)' : 'var(--srf-good)',
-            boxShadow: 'var(--srf-tip-shadow)',
-          }}
-        >
-          {toast.msg}
-        </div>
-      )}
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   )
 }

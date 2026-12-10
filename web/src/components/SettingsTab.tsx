@@ -1,11 +1,33 @@
-import { useEffect, useState } from 'react'
-import { Bell, KeyRound, Mail, Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Bell, CheckCircle2, KeyRound, Mail, Plus, RefreshCw, Send, Trash2, Upload } from 'lucide-react'
 import { AccountSummary, api, NotifyConfig } from '../api'
+import { Modal } from './ui/Primitives'
+
+interface ToastOpts {
+  isErr?: boolean
+  actionLabel?: string
+  onAction?: () => void
+}
 
 interface Props {
   accounts: AccountSummary[]
   onReloadAccounts: () => void
-  onToast: (msg: string, isErr?: boolean) => void
+  onToast: (msg: string, opts?: ToastOpts) => void
+}
+
+function previewIni(text: string) {
+  const out: Record<string, string> = {}
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('[')) continue
+    const idx = trimmed.indexOf('=')
+    if (idx > 0) {
+      const k = trimmed.slice(0, idx).trim().toLowerCase()
+      const v = trimmed.slice(idx + 1).split('#')[0].trim()
+      out[k] = v
+    }
+  }
+  return out
 }
 
 export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
@@ -15,6 +37,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
   const [sshPub, setSshPub] = useState('')
   const [savingAcc, setSavingAcc] = useState(false)
   const [syncingId, setSyncingId] = useState<string | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<AccountSummary | null>(null)
 
   const [notify, setNotify] = useState<NotifyConfig>({
     telegram_bot_token: '',
@@ -27,9 +50,23 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
     api.getNotify().then(setNotify).catch(() => {})
   }, [])
 
+  const parsed = useMemo(() => previewIni(iniConfig), [iniConfig])
+  const iniValid = Boolean(parsed.user && parsed.fingerprint && parsed.tenancy && parsed.region)
+  const pemValid = /BEGIN (RSA )?PRIVATE KEY/.test(pem)
+
+  const readFileInto = (file: File | undefined, setter: (v: string) => void, label: string) => {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      setter(String(reader.result || ''))
+      onToast(`已读取${label}：${file.name}`)
+    }
+    reader.readAsText(file)
+  }
+
   const addAccount = async () => {
-    if (!iniConfig.trim() || !pem.trim()) {
-      return onToast('请粘贴 OCI 配置文件内容和私钥 PEM（备注名可留空，会自动获取租户名和邮箱）', true)
+    if (!iniValid || !pemValid) {
+      return onToast('请确保 OCI 配置包含 user/fingerprint/tenancy/region 且私钥为有效 PEM 格式', { isErr: true })
     }
     setSavingAcc(true)
     try {
@@ -48,7 +85,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       setSshPub('')
       onReloadAccounts()
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setSavingAcc(false)
     }
@@ -61,20 +98,21 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       onToast(`已同步：租户 ${updated.tenancy_name || '-'} · 邮箱 ${updated.user_email || '-'}`)
       onReloadAccounts()
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setSyncingId(null)
     }
   }
 
-  const removeAccount = async (acc: AccountSummary) => {
-    if (!confirm(`确定移除账号「${acc.tenancy_name || acc.name}」吗？（仅从本地配置移除，不影响甲骨文云端）`)) return
+  const confirmRemoveAccount = async () => {
+    if (!removeTarget) return
     try {
-      await api.deleteAccount(acc.id)
-      onToast(`已移除账号`)
+      await api.deleteAccount(removeTarget.id)
+      onToast(`已移除账号「${removeTarget.tenancy_name || removeTarget.name}」`)
+      setRemoveTarget(null)
       onReloadAccounts()
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     }
   }
 
@@ -84,7 +122,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       await api.updateNotify(notify)
       onToast('通知配置已保存')
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     } finally {
       setSavingNotify(false)
     }
@@ -95,7 +133,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
       const res = await api.testNotify()
       onToast(`测试结果: ${res.results.join(' | ')}`)
     } catch (e: unknown) {
-      onToast(e instanceof Error ? e.message : String(e), true)
+      onToast(e instanceof Error ? e.message : String(e), { isErr: true })
     }
   }
 
@@ -106,7 +144,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
           <div>
             <h2 className="srf-ctitle">多账号管理</h2>
             <p className="srf-csub">
-              粘贴 OCI 配置与私钥后，系统自动通过 OCI Identity API 拉取「租户名」与「账号邮箱」，仅保存在本地 0600 权限文件中
+              支持直接拖拽上传 <code>.pem</code> 私钥与配置文件，导入时自动通过 OCI Identity API 拉取租户名与邮箱
             </p>
           </div>
         </header>
@@ -144,7 +182,7 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${syncingId === a.id ? 'animate-spin' : ''}`} />
                   </button>
-                  <button onClick={() => removeAccount(a)} className="srf-btn srf-btn-danger srf-btn-sm">
+                  <button onClick={() => setRemoveTarget(a)} className="srf-btn srf-btn-danger srf-btn-sm">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -181,10 +219,22 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                OCI 配置文件内容（直接粘贴 ~/.oci/config）
-              </label>
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                readFileInto(e.dataTransfer.files[0], setIniConfig, '配置文件')
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
+                  OCI 配置文件（支持粘贴或拖拽上传）
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1 text-xs hover:underline" style={{ color: 'var(--srf-accent)' }}>
+                  <Upload className="h-3 w-3" /> 选择文件
+                  <input type="file" className="hidden" onChange={(e) => readFileInto(e.target.files?.[0], setIniConfig, '配置文件')} />
+                </label>
+              </div>
               <textarea
                 rows={6}
                 value={iniConfig}
@@ -192,11 +242,32 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
                 placeholder={'[DEFAULT]\nuser=ocid1.user...\nfingerprint=...\ntenancy=ocid1.tenancy...\nregion=eu-frankfurt-1'}
                 className="srf-textarea mt-1 font-mono text-xs"
               />
+              {iniConfig.trim() && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span style={{ color: iniValid ? 'var(--srf-good)' : 'var(--srf-warn)' }} className="inline-flex items-center gap-1">
+                    {iniValid && <CheckCircle2 className="h-3 w-3" />}
+                    {iniValid ? `已识别区域 ${parsed.region}` : '缺少 user / fingerprint / tenancy / region 字段'}
+                  </span>
+                </div>
+              )}
             </div>
-            <div>
-              <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
-                API 私钥 PEM 内容
-              </label>
+
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                readFileInto(e.dataTransfer.files[0], setPem, '私钥文件')
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium" style={{ color: 'var(--srf-ink-2)' }}>
+                  API 私钥 PEM（支持粘贴或拖拽 .pem）
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1 text-xs hover:underline" style={{ color: 'var(--srf-accent)' }}>
+                  <Upload className="h-3 w-3" /> 选择 .pem
+                  <input type="file" accept=".pem,.key" className="hidden" onChange={(e) => readFileInto(e.target.files?.[0], setPem, '私钥文件')} />
+                </label>
+              </div>
               <textarea
                 rows={6}
                 value={pem}
@@ -204,11 +275,16 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
                 placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'}
                 className="srf-textarea mt-1 font-mono text-xs"
               />
+              {pem.trim() && (
+                <div className="mt-1.5 text-[11px]" style={{ color: pemValid ? 'var(--srf-good)' : 'var(--srf-bad)' }}>
+                  {pemValid ? '✓ 检测到有效的 PEM 私钥头部' : '未检测到 BEGIN PRIVATE KEY 头部'}
+                </div>
+              )}
             </div>
           </div>
 
           <div className="flex justify-end">
-            <button onClick={addAccount} disabled={savingAcc} className="srf-btn srf-btn-primary">
+            <button onClick={addAccount} disabled={savingAcc || !iniValid || !pemValid} className="srf-btn srf-btn-primary">
               <Plus className="h-4 w-4" />
               {savingAcc ? '正在验证并获取租户信息...' : '验证并导入账号'}
             </button>
@@ -259,6 +335,23 @@ export function SettingsTab({ accounts, onReloadAccounts, onToast }: Props) {
           </button>
         </div>
       </section>
+
+      <Modal
+        open={Boolean(removeTarget)}
+        title="移除本地账号配置"
+        subtitle={`将从 OCI Pilot 中移除「${removeTarget?.tenancy_name || removeTarget?.name || ''}」`}
+        onClose={() => setRemoveTarget(null)}
+        footer={
+          <>
+            <button onClick={() => setRemoveTarget(null)} className="srf-btn">取消</button>
+            <button onClick={confirmRemoveAccount} className="srf-btn srf-btn-danger">确认移除</button>
+          </>
+        }
+      >
+        <p className="text-sm" style={{ color: 'var(--srf-ink-2)' }}>
+          仅移除本机保存的 API 配置，不会影响甲骨文云端账号或已运行的实例。
+        </p>
+      </Modal>
     </div>
   )
 }
