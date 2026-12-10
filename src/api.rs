@@ -1,9 +1,11 @@
 use crate::config::{
-    AccountConfig, AccountSummary, AppConfig, NotifyConfig, load_config, parse_oci_ini, save_config,
+    AccountConfig, AccountSummary, AppConfig, NotifyConfig, StoredToken, load_config, parse_oci_ini, save_config,
 };
+use crate::crypto;
 use crate::grabber::{GrabRequest, GrabberManager};
 use crate::notify;
-use crate::oci::{OciClient, compute, identity, network, storage};
+use crate::oci::{OciClient, compute, governance, identity, network, publicip, storage};
+use crate::tasks::{HuntParams, TaskManager};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -15,7 +17,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::Instant;
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinSet;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -25,17 +28,27 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: Arc<RwLock<AppConfig>>,
     pub grabber: GrabberManager,
+    pub tasks: TaskManager,
+    /// instance id -> time of the last power action issued from the panel
+    pub manual_ops: Arc<Mutex<HashMap<String, Instant>>>,
+    /// TOTP secret awaiting confirmation
+    pub pending_totp: Arc<Mutex<Option<String>>>,
 }
 
-struct ApiError(anyhow::Error);
+pub(crate) struct ApiError(pub(crate) anyhow::Error);
+
+/// `ensure!` for handlers returning ApiResult.
+macro_rules! ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !$cond {
+            return Err(ApiError(anyhow::anyhow!($($arg)+)));
+        }
+    };
+}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("{:#}", self.0) })),
-        )
-            .into_response()
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{:#}", self.0) }))).into_response()
     }
 }
 
@@ -45,7 +58,12 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
     }
 }
 
-type ApiResult<T> = Result<Json<T>, ApiError>;
+pub(crate) type ApiResult<T> = Result<Json<T>, ApiError>;
+
+#[derive(Deserialize, Default)]
+pub(crate) struct RegionQ {
+    pub(crate) region: Option<String>,
+}
 
 pub fn build_router(state: AppState) -> Router {
     let public_auth = Router::new()
@@ -53,92 +71,82 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login", post(auth_login));
 
     let api = Router::new()
-        // Fleet (Multi-Account 10-50+ scale)
+        .route("/auth/logout", post(auth_logout))
+        // Fleet
         .route("/fleet/overview", get(fleet_overview))
         .route("/fleet/instances", get(fleet_instances))
         .route("/fleet/grab", post(fleet_batch_grab))
         .route("/fleet/open-all-ports", post(fleet_batch_open_ports))
-        // Accounts & API Keys
+        // Accounts
         .route("/accounts", get(list_accounts).post(add_account))
         .route("/accounts/batch", post(batch_add_accounts))
-        .route("/accounts/{id}", delete(delete_account))
+        .route("/accounts/{id}", delete(delete_account).patch(update_account))
         .route("/accounts/{id}/sync", post(sync_account))
+        .route("/accounts/{id}/regions", get(account_regions))
         .route("/accounts/{id}/api-keys", get(list_api_keys))
         .route("/accounts/{id}/api-keys/{fp}", delete(delete_api_key))
-        // Health & Free Tier Audit
         .route("/health", get(health_all))
         .route("/accounts/{id}/health", get(health_one))
         .route("/accounts/{id}/audit", get(audit_account))
+        // Governance
+        .route("/accounts/{id}/limits", get(account_limits))
+        .route("/accounts/{id}/limits/usage", get(account_limit_usage))
+        .route("/accounts/{id}/audit-events", get(account_audit_events))
         // Compute
-        .route("/accounts/{id}/instances", get(list_instances))
+        .route("/accounts/{id}/instances", get(list_instances).post(create_instance))
+        .route("/accounts/{id}/availability-domains", get(list_ads))
         .route("/accounts/{id}/images", get(list_images))
-        .route(
-            "/accounts/{id}/instances/{inst_id}/action",
-            post(instance_action),
-        )
-        .route(
-            "/accounts/{id}/instances/{inst_id}/resize",
-            put(resize_instance),
-        )
-        .route(
-            "/accounts/{id}/instances/{inst_id}/change-ip",
-            post(change_ip),
-        )
-        .route(
-            "/accounts/{id}/instances/{inst_id}/enable-ipv6",
-            post(enable_ipv6),
-        )
-        .route(
-            "/accounts/{id}/instances/{inst_id}/reinstall",
-            post(reinstall_os),
-        )
-        .route(
-            "/accounts/{id}/instances/{inst_id}/console",
-            post(create_console),
-        )
-        .route(
-            "/accounts/{id}/instances/{inst_id}",
-            delete(terminate_instance),
-        )
+        .route("/accounts/{id}/operating-systems", get(list_os))
+        .route("/accounts/{id}/instances/{inst_id}/action", post(instance_action))
+        .route("/accounts/{id}/instances/{inst_id}/resize", put(resize_instance))
+        .route("/accounts/{id}/instances/{inst_id}/change-ip", post(change_ip))
+        .route("/accounts/{id}/instances/{inst_id}/enable-ipv6", post(enable_ipv6))
+        .route("/accounts/{id}/instances/{inst_id}/reinstall", post(reinstall_os))
+        .route("/accounts/{id}/instances/{inst_id}/console", post(create_console))
+        .route("/accounts/{id}/instances/{inst_id}", delete(terminate_instance))
         // Network
         .route("/accounts/{id}/subnets", get(list_subnets))
         .route("/accounts/{id}/security-lists", get(list_security_lists))
-        .route(
-            "/accounts/{id}/security-lists/{sl_id}/open-all",
-            post(open_all_ports),
-        )
-        .route(
-            "/accounts/{id}/security-lists/{sl_id}/add-port",
-            post(add_port_rule),
-        )
+        .route("/accounts/{id}/security-lists/{sl_id}/open-all", post(open_all_ports))
+        .route("/accounts/{id}/security-lists/{sl_id}/add-port", post(add_port_rule))
+        .route("/accounts/{id}/security-lists/{sl_id}/rules", put(replace_rules))
         .route("/accounts/{id}/network/init", post(init_network))
+        .route("/accounts/{id}/public-ips", get(list_public_ips).post(create_public_ip))
+        .route("/accounts/{id}/public-ips/{ip_id}", delete(delete_public_ip))
+        .route("/accounts/{id}/public-ips/{ip_id}/assign", post(assign_public_ip))
+        .route("/accounts/{id}/public-ips/{ip_id}/unassign", post(unassign_public_ip))
         // Storage
         .route("/accounts/{id}/boot-volumes", get(list_boot_volumes))
-        .route(
-            "/accounts/{id}/boot-volumes/{bv_id}/resize",
-            put(resize_boot_volume),
-        )
-        .route(
-            "/accounts/{id}/boot-volumes/{bv_id}",
-            delete(delete_boot_volume),
-        )
-        .route(
-            "/accounts/{id}/boot-volumes/{bv_id}/backup",
-            post(backup_boot_volume),
-        )
-        // Grabber
+        .route("/accounts/{id}/boot-volumes/{bv_id}/resize", put(resize_boot_volume))
+        .route("/accounts/{id}/boot-volumes/{bv_id}", delete(delete_boot_volume))
+        .route("/accounts/{id}/boot-volumes/{bv_id}/backup", post(backup_boot_volume))
+        // Grabber & tasks
         .route("/grabber/jobs", get(list_grab_jobs).post(start_grab_job))
         .route("/grabber/jobs/{job_id}/stop", post(stop_grab_job))
+        .route("/grabber/jobs/{job_id}/rerun", post(rerun_grab_job))
         .route("/grabber/jobs/{job_id}", delete(delete_grab_job))
-        // Notifications & System Settings
+        .route("/tasks", get(list_tasks))
+        .route("/tasks/ip-hunt", post(start_ip_hunt))
+        .route("/tasks/{task_id}/stop", post(stop_task))
+        .route("/tasks/{task_id}", delete(delete_task))
+        // Settings
         .route("/notify", get(get_notify).put(update_notify))
         .route("/notify/test", post(test_notify))
         .route("/settings/system", get(get_system_settings).put(update_system_settings))
+        .route("/settings/security", get(get_security))
+        .route("/settings/security/totp/setup", post(totp_setup))
+        .route("/settings/security/totp/enable", post(totp_enable))
+        .route("/settings/security/totp/disable", post(totp_disable))
+        .route("/settings/security/tokens", post(create_api_token))
+        .route("/settings/security/tokens/{token_id}", delete(revoke_token))
+        .route("/settings/security/rotate-key", post(rotate_master_key))
+        .route("/backup/export", post(backup_export))
+        .route("/backup/import", post(backup_import))
+        .merge(crate::api_ext::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
     let web_dist = PathBuf::from("web/dist");
-    let spa = ServeDir::new(&web_dist)
-        .not_found_service(ServeFile::new(web_dist.join("index.html")));
+    let spa = ServeDir::new(&web_dist).not_found_service(ServeFile::new(web_dist.join("index.html")));
 
     Router::new()
         .nest("/api", public_auth.merge(api))
@@ -147,66 +155,100 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn get_client(state: &AppState, account_id: &str) -> anyhow::Result<OciClient> {
+pub(crate) async fn find_account(state: &AppState, account_id: &str) -> anyhow::Result<AccountConfig> {
     let cfg = state.config.read().await;
-    let acc = cfg
-        .accounts
+    cfg.accounts
         .iter()
         .find(|a| a.id == account_id)
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("Account '{}' not found", account_id))?;
-    OciClient::new(acc)
+        .ok_or_else(|| anyhow::anyhow!("Account '{}' not found", account_id))
 }
 
+pub(crate) async fn get_client(state: &AppState, account_id: &str) -> anyhow::Result<OciClient> {
+    OciClient::new(find_account(state, account_id).await?)
+}
+
+/// Client for a specific region (`None`/empty = the account's configured region).
+pub(crate) async fn client_in(state: &AppState, account_id: &str, region: &Option<String>) -> anyhow::Result<OciClient> {
+    let c = get_client(state, account_id).await?;
+    Ok(match region.as_deref().filter(|r| !r.is_empty() && *r != "all") {
+        Some(r) => c.with_region(r),
+        None => c,
+    })
+}
+
+pub(crate) async fn save(state: &AppState, cfg: &AppConfig) -> anyhow::Result<()> {
+    save_config(&state.config_path, cfg)
+}
+
+// ============================================================
+// Accounts
+// ============================================================
+
 async fn list_accounts(State(state): State<AppState>) -> ApiResult<Vec<AccountSummary>> {
-    // Auto-backfill tenancy_name and user_email for accounts imported before identity sync
-    let missing_ids: Vec<String> = {
+    // Backfill identity / regions / type for accounts imported by older versions.
+    let missing: Vec<AccountConfig> = {
         let cfg = state.config.read().await;
         cfg.accounts
             .iter()
-            .filter(|a| a.tenancy_name.is_none() || a.user_email.is_none())
-            .map(|a| a.id.clone())
+            .filter(|a| a.tenancy_name.is_none() || a.user_email.is_none() || a.subscribed_regions.is_empty())
+            .cloned()
             .collect()
     };
-
-    if !missing_ids.is_empty() {
+    if !missing.is_empty() {
+        let mut set = JoinSet::new();
+        for acc in missing {
+            set.spawn(async move { (acc.id.clone(), enrich(&acc).await) });
+        }
         let mut updates = Vec::new();
-        for id in missing_ids {
-            if let Ok(client) = get_client(&state, &id).await {
-                let ident = identity::fetch_account_identity(&client).await;
-                updates.push((id, ident));
+        while let Some(Ok(u)) = set.join_next().await {
+            updates.push(u);
+        }
+        let mut cfg = state.config.write().await;
+        for (id, e) in updates {
+            if let (Some(acc), Some(e)) = (cfg.accounts.iter_mut().find(|a| a.id == id), e) {
+                apply_enrich(acc, e);
             }
         }
-        if !updates.is_empty() {
-            let mut cfg = state.config.write().await;
-            let mut changed = false;
-            for (id, ident) in updates {
-                if let Some(acc) = cfg.accounts.iter_mut().find(|a| a.id == id) {
-                    if ident.tenancy_name.is_some() {
-                        acc.tenancy_name = ident.tenancy_name;
-                        changed = true;
-                    }
-                    if ident.user_email.is_some() {
-                        acc.user_email = ident.user_email;
-                        changed = true;
-                    }
-                    if acc.name.trim().is_empty() {
-                        acc.name = acc
-                            .tenancy_name
-                            .clone()
-                            .or_else(|| acc.user_email.clone())
-                            .unwrap_or_else(|| acc.region.clone());
-                    }
-                }
-            }
-            if changed {
-                let _ = save_config(&state.config_path, &cfg);
-            }
-        }
+        let _ = save(&state, &cfg).await;
     }
-
     let cfg = state.config.read().await;
     Ok(Json(cfg.accounts.iter().map(AccountConfig::redacted).collect()))
+}
+
+struct Enrich {
+    ident: identity::AccountIdentity,
+    regions: Vec<governance::RegionSubscription>,
+    account_type: String,
+}
+
+async fn enrich(acc: &AccountConfig) -> Option<Enrich> {
+    let client = OciClient::new(acc.clone()).ok()?;
+    let (ident, regions, account_type) = tokio::join!(
+        identity::fetch_account_identity(&client),
+        governance::region_subscriptions(&client),
+        governance::classify_account(&client)
+    );
+    Some(Enrich { ident, regions: regions.unwrap_or_default(), account_type })
+}
+
+fn apply_enrich(acc: &mut AccountConfig, e: Enrich) {
+    if e.ident.tenancy_name.is_some() {
+        acc.tenancy_name = e.ident.tenancy_name;
+    }
+    if e.ident.user_email.is_some() {
+        acc.user_email = e.ident.user_email;
+    }
+    if !e.regions.is_empty() {
+        acc.home_region = e.regions.iter().find(|r| r.is_home).map(|r| r.region.clone());
+        acc.subscribed_regions = e.regions.iter().filter(|r| r.status == "READY" || r.status.is_empty()).map(|r| r.region.clone()).collect();
+    }
+    if e.account_type != "UNKNOWN" {
+        acc.account_type = Some(e.account_type);
+    }
+    if acc.name.trim().is_empty() {
+        acc.name = acc.tenancy_name.clone().or_else(|| acc.user_email.clone()).unwrap_or_else(|| acc.region.clone());
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,131 +258,283 @@ struct AddAccountReq {
     ini_config: String,
     private_key_pem: String,
     default_ssh_pub_key: Option<String>,
+    #[serde(default)]
+    proxy: Option<String>,
 }
 
-async fn add_account(
-    State(state): State<AppState>,
-    Json(req): Json<AddAccountReq>,
-) -> ApiResult<AccountSummary> {
-    let provided_name = req.name.unwrap_or_default().trim().to_string();
-    let mut acc = parse_oci_ini(
-        provided_name.clone(),
-        &req.ini_config,
-        req.private_key_pem,
-        req.default_ssh_pub_key,
-    )?;
-    // Verify private key parses cleanly & auto-fetch Tenancy Name + Email from OCI Identity API
+fn same_identity(a: &AccountConfig, b: &AccountConfig) -> bool {
+    a.tenancy == b.tenancy && a.user == b.user && a.fingerprint.eq_ignore_ascii_case(&b.fingerprint)
+}
+
+async fn build_account(req: AddAccountReq) -> anyhow::Result<AccountConfig> {
+    let provided = req.name.unwrap_or_default().trim().to_string();
+    let mut acc = parse_oci_ini(provided, &req.ini_config, req.private_key_pem, req.default_ssh_pub_key.filter(|s| !s.trim().is_empty()))?;
+    acc.proxy = req.proxy.filter(|p| !p.trim().is_empty());
     let client = OciClient::new(acc.clone())?;
-    let ident = identity::fetch_account_identity(&client).await;
-    acc.tenancy_name = ident.tenancy_name.clone();
-    acc.user_email = ident.user_email.clone();
-    if provided_name.is_empty() {
-        acc.name = ident
-            .tenancy_name
-            .or(ident.user_email)
-            .unwrap_or_else(|| acc.region.clone());
+    // Verify the key actually authenticates before storing it.
+    let h = identity::health_check(&client).await;
+    if h.status == "AUTH_FAILED" {
+        anyhow::bail!("密钥验证失败（HTTP {}）：请检查 fingerprint 与私钥是否匹配，或账号已被停用", h.http_status);
+    }
+    if let Some(e) = enrich(&acc).await {
+        apply_enrich(&mut acc, e);
+    }
+    Ok(acc)
+}
+
+async fn add_account(State(state): State<AppState>, Json(req): Json<AddAccountReq>) -> ApiResult<AccountSummary> {
+    let acc = build_account(req).await?;
+    let mut cfg = state.config.write().await;
+    if cfg.accounts.iter().any(|a| same_identity(a, &acc)) {
+        return Err(anyhow::anyhow!("这个账号（同一用户与密钥）已经导入过了").into());
     }
     let summary = acc.redacted();
-    let mut cfg = state.config.write().await;
     cfg.accounts.push(acc);
-    save_config(&state.config_path, &cfg)?;
+    save(&state, &cfg).await?;
     Ok(Json(summary))
 }
 
-async fn sync_account(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<AccountSummary> {
-    let client = get_client(&state, &id).await?;
-    let ident = identity::fetch_account_identity(&client).await;
+#[derive(Deserialize)]
+struct UpdateAccountReq {
+    name: Option<String>,
+    default_ssh_pub_key: Option<String>,
+    /// "" clears the proxy; a redacted value ("***") keeps the stored one
+    proxy: Option<String>,
+    compartment_id: Option<String>,
+    note: Option<String>,
+}
+
+async fn update_account(State(state): State<AppState>, Path(id): Path<String>, Json(req): Json<UpdateAccountReq>) -> ApiResult<Value> {
+    let mut acc = find_account(&state, &id).await?;
+    if let Some(n) = req.name.filter(|n| !n.trim().is_empty()) {
+        acc.name = n.trim().to_string();
+    }
+    if let Some(k) = req.default_ssh_pub_key {
+        acc.default_ssh_pub_key = Some(k.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(c) = req.compartment_id {
+        acc.compartment_id = Some(c.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(n) = req.note {
+        acc.note = Some(n.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    let mut health = None;
+    if let Some(p) = req.proxy {
+        if !p.contains("***") {
+            let p = p.trim().to_string();
+            acc.proxy = Some(p.clone()).filter(|s| !s.is_empty());
+            // Validate the proxy by probing through it before saving.
+            let client = OciClient::new(acc.clone())?;
+            let h = identity::health_check(&client).await;
+            if !p.is_empty() && h.status == "ERROR" && h.http_status == 0 {
+                return Err(anyhow::anyhow!("通过代理连接 OCI 失败：{}", h.message).into());
+            }
+            health = Some(h);
+        }
+    }
     let mut cfg = state.config.write().await;
-    let acc = cfg
-        .accounts
-        .iter_mut()
-        .find(|a| a.id == id)
-        .ok_or_else(|| anyhow::anyhow!("Account not found"))?;
-    if ident.tenancy_name.is_some() {
-        acc.tenancy_name = ident.tenancy_name;
-    }
-    if ident.user_email.is_some() {
-        acc.user_email = ident.user_email;
-    }
+    let slot = cfg.accounts.iter_mut().find(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("Account not found"))?;
+    *slot = acc.clone();
+    save(&state, &cfg).await?;
+    Ok(Json(json!({ "account": acc.redacted(), "health": health })))
+}
+
+async fn sync_account(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<AccountSummary> {
+    let acc = find_account(&state, &id).await?;
+    let e = enrich(&acc).await.ok_or_else(|| anyhow::anyhow!("同步失败"))?;
+    let mut cfg = state.config.write().await;
+    let acc = cfg.accounts.iter_mut().find(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("Account not found"))?;
+    apply_enrich(acc, e);
     let summary = acc.redacted();
-    save_config(&state.config_path, &cfg)?;
+    save(&state, &cfg).await?;
     Ok(Json(summary))
 }
 
-async fn delete_account(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Value> {
+async fn account_regions(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Vec<governance::RegionSubscription>> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(governance::region_subscriptions(&client).await?))
+}
+
+async fn delete_account(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
     let mut cfg = state.config.write().await;
     cfg.accounts.retain(|a| a.id != id);
-    save_config(&state.config_path, &cfg)?;
+    save(&state, &cfg).await?;
     Ok(Json(json!({ "deleted": id })))
+}
+
+fn key_error_report(acc: &AccountConfig, e: anyhow::Error) -> identity::HealthReport {
+    identity::HealthReport {
+        account_id: acc.id.clone(),
+        account_name: acc.name.clone(),
+        region: acc.region.clone(),
+        status: "ERROR".to_string(),
+        http_status: 0,
+        latency_ms: 0,
+        availability_domains: vec![],
+        message: format!("客户端初始化失败: {:#}", e),
+    }
 }
 
 async fn health_all(State(state): State<AppState>) -> ApiResult<Vec<identity::HealthReport>> {
     let accounts = state.config.read().await.accounts.clone();
-    let mut reports = Vec::new();
-    for acc in accounts {
-        match OciClient::new(acc.clone()) {
-            Ok(client) => reports.push(identity::health_check(&client).await),
-            Err(e) => reports.push(identity::HealthReport {
-                account_id: acc.id,
-                account_name: acc.name,
-                region: acc.region,
-                status: "ERROR".to_string(),
-                http_status: 0,
-                latency_ms: 0,
-                availability_domains: vec![],
-                message: format!("私钥解析失败: {}", e),
-            }),
-        }
+    let mut set = JoinSet::new();
+    for (i, acc) in accounts.into_iter().enumerate() {
+        set.spawn(async move {
+            let r = match OciClient::new(acc.clone()) {
+                Ok(c) => identity::health_check(&c).await,
+                Err(e) => key_error_report(&acc, e),
+            };
+            (i, r)
+        });
     }
-    Ok(Json(reports))
+    let mut out = Vec::new();
+    while let Some(Ok(r)) = set.join_next().await {
+        out.push(r);
+    }
+    out.sort_by_key(|r| r.0);
+    Ok(Json(out.into_iter().map(|r| r.1).collect()))
 }
 
-async fn health_one(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<identity::HealthReport> {
+async fn health_one(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<identity::HealthReport> {
     let client = get_client(&state, &id).await?;
     Ok(Json(identity::health_check(&client).await))
 }
 
-async fn audit_account(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<identity::FreeTierAudit> {
+async fn audit_account(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<identity::FreeTierAudit> {
     let client = get_client(&state, &id).await?;
     Ok(Json(identity::free_tier_audit(&client).await?))
 }
 
-async fn list_instances(
+async fn list_api_keys(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Vec<identity::ApiKeyInfo>> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(identity::list_api_keys(&client).await?))
+}
+
+async fn delete_api_key(State(state): State<AppState>, Path((id, fp)): Path<(String, String)>) -> ApiResult<Value> {
+    let client = get_client(&state, &id).await?;
+    ensure!(!fp.eq_ignore_ascii_case(&client.account.fingerprint), "不能删除面板当前正在使用的密钥");
+    Ok(Json(identity::delete_api_key(&client, &fp).await?))
+}
+
+// ============================================================
+// Governance
+// ============================================================
+
+#[derive(Deserialize)]
+struct LimitsQ {
+    region: Option<String>,
+    service: Option<String>,
+}
+
+async fn account_limits(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<LimitsQ>) -> ApiResult<Vec<governance::LimitRow>> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(match q.service.as_deref().filter(|s| !s.is_empty()) {
+        Some(svc) => governance::all_limits(&client, svc).await?,
+        None => governance::key_limits(&client).await?,
+    }))
+}
+
+#[derive(Deserialize)]
+struct LimitUsageQ {
+    region: Option<String>,
+    service: String,
+    name: String,
+    ad: Option<String>,
+}
+
+async fn account_limit_usage(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<LimitUsageQ>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(governance::limit_usage(&client, &q.service, &q.name, q.ad.as_deref()).await?))
+}
+
+#[derive(Deserialize)]
+struct AuditQ {
+    region: Option<String>,
+    hours: Option<i64>,
+    reads: Option<bool>,
+}
+
+async fn account_audit_events(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<AuditQ>) -> ApiResult<Vec<governance::AuditEvent>> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(governance::audit_events(&client, q.hours.unwrap_or(24), q.reads.unwrap_or(false)).await?))
+}
+
+// ============================================================
+// Compute
+// ============================================================
+
+/// Instances across the requested region, or every subscribed region when region is empty/"all".
+pub(crate) async fn instances_for(acc: &AccountConfig, region: &Option<String>) -> anyhow::Result<Vec<compute::InstanceInfo>> {
+    let base = OciClient::new(acc.clone())?;
+    let regions = match region.as_deref().filter(|r| !r.is_empty() && *r != "all") {
+        Some(r) => vec![r.to_string()],
+        None => acc.regions(),
+    };
+    let mut set = JoinSet::new();
+    for r in regions.clone() {
+        let c = base.with_region(&r);
+        set.spawn(async move { (r, compute::list_instances_enriched(&c).await) });
+    }
+    let mut all = Vec::new();
+    let mut first_err = None;
+    let mut ok_any = false;
+    while let Some(Ok((_r, res))) = set.join_next().await {
+        match res {
+            Ok(mut l) => {
+                ok_any = true;
+                all.append(&mut l);
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    if !ok_any {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+    all.sort_by(|a, b| a.region.cmp(&b.region).then(a.display_name.cmp(&b.display_name)));
+    Ok(all)
+}
+
+async fn list_instances(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Vec<compute::InstanceInfo>> {
+    let acc = find_account(&state, &id).await?;
+    Ok(Json(instances_for(&acc, &q.region).await?))
+}
+
+async fn create_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Vec<compute::InstanceInfo>> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(compute::list_instances_enriched(&client).await?))
+    Query(q): Query<RegionQ>,
+    Json(req): Json<compute::CreateInstanceReq>,
+) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    let ssh = client.account.default_ssh_pub_key.clone();
+    Ok(Json(compute::create_instance(&client, &req, ssh.as_deref()).await?))
+}
+
+async fn list_ads(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Vec<String>> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(identity::list_availability_domains(&client).await?))
 }
 
 #[derive(Deserialize)]
 struct ImageQuery {
     shape: Option<String>,
     os: Option<String>,
+    region: Option<String>,
 }
 
-async fn list_images(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(q): Query<ImageQuery>,
-) -> ApiResult<Vec<compute::ImageInfo>> {
-    let client = get_client(&state, &id).await?;
+async fn list_images(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<ImageQuery>) -> ApiResult<Vec<compute::ImageInfo>> {
+    let client = client_in(&state, &id, &q.region).await?;
     let shape = q.shape.as_deref().unwrap_or("VM.Standard.A1.Flex");
-    Ok(Json(
-        compute::list_images(&client, shape, q.os.as_deref()).await?,
-    ))
+    Ok(Json(compute::list_images(&client, shape, q.os.as_deref()).await?))
+}
+
+async fn list_os(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<ImageQuery>) -> ApiResult<Vec<String>> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(compute::list_operating_systems(&client, q.shape.as_deref().unwrap_or("VM.Standard.A1.Flex")).await?))
 }
 
 #[derive(Deserialize)]
@@ -348,15 +542,19 @@ struct ActionReq {
     action: String,
 }
 
+pub(crate) async fn mark_manual(state: &AppState, inst_id: &str) {
+    state.manual_ops.lock().await.insert(inst_id.to_string(), Instant::now());
+}
+
 async fn instance_action(
     State(state): State<AppState>,
     Path((id, inst_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
     Json(req): Json<ActionReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(
-        compute::instance_action(&client, &inst_id, &req.action).await?,
-    ))
+    let client = client_in(&state, &id, &q.region).await?;
+    mark_manual(&state, &inst_id).await;
+    Ok(Json(compute::instance_action(&client, &inst_id, &req.action).await?))
 }
 
 #[derive(Deserialize)]
@@ -369,33 +567,29 @@ struct ResizeReq {
 async fn resize_instance(
     State(state): State<AppState>,
     Path((id, inst_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
     Json(req): Json<ResizeReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(
-        compute::resize_instance(&client, &inst_id, req.ocpus, req.memory_in_gbs, req.display_name)
-            .await?,
-    ))
+    let client = client_in(&state, &id, &q.region).await?;
+    mark_manual(&state, &inst_id).await;
+    Ok(Json(compute::resize_instance(&client, &inst_id, req.ocpus, req.memory_in_gbs, req.display_name).await?))
 }
 
-async fn change_ip(
-    State(state): State<AppState>,
-    Path((id, inst_id)): Path<(String, String)>,
-) -> ApiResult<network::ChangeIpResult> {
-    let client = get_client(&state, &id).await?;
+async fn change_ip(State(state): State<AppState>, Path((id, inst_id)): Path<(String, String)>, Query(q): Query<RegionQ>) -> ApiResult<network::ChangeIpResult> {
+    let client = client_in(&state, &id, &q.region).await?;
     let res = network::change_public_ip(&client, &inst_id).await?;
+    crate::automation::kick_ddns();
+    crate::automation::emit(
+        crate::automation::Event::new("ip_changed", &client.account, &client.region)
+            .instance(&inst_id, &inst_id)
+            .ip(Some(res.new_ip.clone()))
+            .detail(format!("{} → {}", res.old_ip.as_deref().unwrap_or("无"), res.new_ip)),
+    );
     let notify_cfg = state.config.read().await.notify.clone();
-    let _ = notify::send_notification(
-        &notify_cfg,
-        "公网 IP 已更换 🌐",
-        &format!(
-            "实例: `{}`\n旧 IP: `{}`\n新 IP: `{}`",
-            inst_id,
-            res.old_ip.as_deref().unwrap_or("无"),
-            res.new_ip
-        ),
-    )
-    .await;
+    let body = format!("实例: `{}`\n旧 IP: `{}`\n新 IP: `{}`", inst_id, res.old_ip.as_deref().unwrap_or("无"), res.new_ip);
+    tokio::spawn(async move {
+        let _ = notify::send_notification(&notify_cfg, "公网 IP 已更换 🌐", &body).await;
+    });
     Ok(Json(res))
 }
 
@@ -407,53 +601,109 @@ struct ConsoleReq {
 async fn create_console(
     State(state): State<AppState>,
     Path((id, inst_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
     Json(req): Json<ConsoleReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(
-        compute::create_console_connection(&client, &inst_id, &req.ssh_public_key).await?,
-    ))
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(compute::create_console_connection(&client, &inst_id, &req.ssh_public_key).await?))
 }
 
 #[derive(Deserialize)]
 struct TerminateQuery {
     preserve_boot_volume: Option<bool>,
+    region: Option<String>,
 }
 
-async fn terminate_instance(
+async fn terminate_instance(State(state): State<AppState>, Path((id, inst_id)): Path<(String, String)>, Query(q): Query<TerminateQuery>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    mark_manual(&state, &inst_id).await;
+    Ok(Json(compute::terminate_instance(&client, &inst_id, q.preserve_boot_volume.unwrap_or(false)).await?))
+}
+
+async fn enable_ipv6(State(state): State<AppState>, Path((id, inst_id)): Path<(String, String)>, Query(q): Query<RegionQ>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(network::enable_ipv6_for_instance(&client, &inst_id).await?))
+}
+
+#[derive(Deserialize)]
+struct ReinstallReq {
+    image_id: String,
+    boot_volume_gb: Option<i64>,
+}
+
+async fn reinstall_os(
     State(state): State<AppState>,
     Path((id, inst_id)): Path<(String, String)>,
-    Query(q): Query<TerminateQuery>,
+    Query(q): Query<RegionQ>,
+    Json(req): Json<ReinstallReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(
-        compute::terminate_instance(&client, &inst_id, q.preserve_boot_volume.unwrap_or(false))
-            .await?,
-    ))
+    let client = client_in(&state, &id, &q.region).await?;
+    mark_manual(&state, &inst_id).await;
+    Ok(Json(compute::reinstall_instance_os(client, inst_id, req.image_id, req.boot_volume_gb.unwrap_or(50)).await?))
 }
 
-async fn list_subnets(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Vec<network::SubnetInfo>> {
-    let client = get_client(&state, &id).await?;
+// ============================================================
+// Network
+// ============================================================
+
+async fn list_subnets(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Vec<network::SubnetInfo>> {
+    let client = client_in(&state, &id, &q.region).await?;
     Ok(Json(network::list_subnets(&client).await?))
 }
 
-async fn list_security_lists(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Vec<network::SecurityListInfo>> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(network::list_security_lists(&client).await?))
+#[derive(serde::Serialize)]
+struct RegionalSecurityList {
+    region: String,
+    #[serde(flatten)]
+    inner: network::SecurityListInfo,
+}
+
+async fn list_security_lists(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Vec<RegionalSecurityList>> {
+    let acc = find_account(&state, &id).await?;
+    let base = OciClient::new(acc.clone())?;
+    let regions = match q.region.as_deref().filter(|r| !r.is_empty() && *r != "all") {
+        Some(r) => vec![r.to_string()],
+        None => acc.regions(),
+    };
+    let mut out = Vec::new();
+    let mut last_err = None;
+    for r in regions {
+        match network::list_security_lists(&base.with_region(&r)).await {
+            Ok(l) => out.extend(l.into_iter().map(|inner| RegionalSecurityList { region: r.clone(), inner })),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if out.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e.into());
+        }
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize, Default)]
+struct OpenAllReq {
+    #[serde(default)]
+    ipv6: bool,
 }
 
 async fn open_all_ports(
     State(state): State<AppState>,
     Path((id, sl_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
+    body: Option<Json<OpenAllReq>>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(network::open_all_ports(&client, &sl_id).await?))
+    let client = client_in(&state, &id, &q.region).await?;
+    let ipv6 = body.map(|b| b.0.ipv6).unwrap_or(false);
+    if !ipv6 {
+        return Ok(Json(network::open_all_ports(&client, &sl_id).await?));
+    }
+    let mut ingress = vec![json!({"protocol":"all","source":"0.0.0.0/0","sourceType":"CIDR_BLOCK","isStateless":false,"description":"Allow all ingress (OCI Pilot)"})];
+    let mut egress = vec![json!({"protocol":"all","destination":"0.0.0.0/0","destinationType":"CIDR_BLOCK","isStateless":false,"description":"Allow all egress (OCI Pilot)"})];
+    ingress.push(json!({"protocol":"all","source":"::/0","sourceType":"CIDR_BLOCK","isStateless":false,"description":"Allow all IPv6 ingress (OCI Pilot)"}));
+    egress.push(json!({"protocol":"all","destination":"::/0","destinationType":"CIDR_BLOCK","isStateless":false,"description":"Allow all IPv6 egress (OCI Pilot)"}));
+    let path = format!("/20160918/securityLists/{}", sl_id);
+    Ok(Json(client.put(&client.iaas_host(), &path, &json!({ "ingressSecurityRules": ingress, "egressSecurityRules": egress })).await?))
 }
 
 #[derive(Deserialize)]
@@ -468,9 +718,10 @@ struct AddPortReq {
 async fn add_port_rule(
     State(state): State<AppState>,
     Path((id, sl_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
     Json(req): Json<AddPortReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
+    let client = client_in(&state, &id, &q.region).await?;
     Ok(Json(
         network::add_ingress_port(
             &client,
@@ -485,20 +736,144 @@ async fn add_port_rule(
     ))
 }
 
-async fn init_network(
+#[derive(Deserialize)]
+struct ReplaceRulesReq {
+    ingress: Vec<Value>,
+    egress: Vec<Value>,
+}
+
+/// Replace the full rule set (the UI edits rules client-side and sends the result).
+async fn replace_rules(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((id, sl_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
+    Json(req): Json<ReplaceRulesReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
+    ensure!(req.ingress.len() + req.egress.len() <= 200, "单个安全列表最多 200 条规则");
+    for r in req.ingress.iter() {
+        ensure!(r.get("source").and_then(Value::as_str).is_some(), "入站规则缺少 source");
+        ensure!(r.get("protocol").and_then(Value::as_str).is_some(), "规则缺少 protocol");
+    }
+    for r in req.egress.iter() {
+        ensure!(r.get("destination").and_then(Value::as_str).is_some(), "出站规则缺少 destination");
+        ensure!(r.get("protocol").and_then(Value::as_str).is_some(), "规则缺少 protocol");
+    }
+    let client = client_in(&state, &id, &q.region).await?;
+    let path = format!("/20160918/securityLists/{}", sl_id);
+    Ok(Json(
+        client
+            .put(&client.iaas_host(), &path, &json!({ "ingressSecurityRules": req.ingress, "egressSecurityRules": req.egress }))
+            .await?,
+    ))
+}
+
+async fn init_network(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
     Ok(Json(network::init_default_network(&client).await?))
 }
 
-async fn list_boot_volumes(
+async fn list_public_ips(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Vec<publicip::PublicIpInfo>> {
+    let acc = find_account(&state, &id).await?;
+    let base = OciClient::new(acc.clone())?;
+    let regions = match q.region.as_deref().filter(|r| !r.is_empty() && *r != "all") {
+        Some(r) => vec![r.to_string()],
+        None => acc.regions(),
+    };
+    let mut out = Vec::new();
+    for r in regions {
+        if let Ok(mut l) = publicip::list_reserved(&base.with_region(&r)).await {
+            out.append(&mut l);
+        }
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct CreateIpReq {
+    display_name: Option<String>,
+    instance_id: Option<String>,
+}
+
+async fn create_public_ip(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>, Json(req): Json<CreateIpReq>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    let name = req.display_name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("reserved-{}", chrono::Utc::now().format("%m%d-%H%M")));
+    let ip = publicip::create_reserved(&client, &name).await?;
+    if let (Some(inst), Some(ip_id)) = (req.instance_id.filter(|s| !s.is_empty()), ip.get("id").and_then(Value::as_str)) {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        publicip::assign_reserved(&client, ip_id, &inst).await?;
+    }
+    Ok(Json(ip))
+}
+
+async fn delete_public_ip(State(state): State<AppState>, Path((id, ip_id)): Path<(String, String)>, Query(q): Query<RegionQ>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(publicip::delete_public_ip(&client, &ip_id).await?))
+}
+
+#[derive(Deserialize)]
+struct AssignIpReq {
+    instance_id: String,
+}
+
+async fn assign_public_ip(
     State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Vec<storage::BootVolumeInfo>> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(storage::list_boot_volumes(&client).await?))
+    Path((id, ip_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
+    Json(req): Json<AssignIpReq>,
+) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(publicip::assign_reserved(&client, &ip_id, &req.instance_id).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct UnassignIpReq {
+    #[serde(default)]
+    give_ephemeral: bool,
+}
+
+async fn unassign_public_ip(
+    State(state): State<AppState>,
+    Path((id, ip_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
+    body: Option<Json<UnassignIpReq>>,
+) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
+    let give = body.map(|b| b.0.give_ephemeral).unwrap_or(false);
+    Ok(Json(publicip::unassign_reserved(&client, &ip_id, give).await?))
+}
+
+// ============================================================
+// Storage
+// ============================================================
+
+#[derive(serde::Serialize)]
+struct RegionalBootVolume {
+    region: String,
+    #[serde(flatten)]
+    inner: storage::BootVolumeInfo,
+}
+
+async fn list_boot_volumes(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<RegionQ>) -> ApiResult<Vec<RegionalBootVolume>> {
+    let acc = find_account(&state, &id).await?;
+    let base = OciClient::new(acc.clone())?;
+    let regions = match q.region.as_deref().filter(|r| !r.is_empty() && *r != "all") {
+        Some(r) => vec![r.to_string()],
+        None => acc.regions(),
+    };
+    let mut out = Vec::new();
+    let mut last_err = None;
+    for r in regions {
+        match storage::list_boot_volumes(&base.with_region(&r)).await {
+            Ok(l) => out.extend(l.into_iter().map(|inner| RegionalBootVolume { region: r.clone(), inner })),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if out.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e.into());
+        }
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -510,19 +885,15 @@ struct ResizeBvReq {
 async fn resize_boot_volume(
     State(state): State<AppState>,
     Path((id, bv_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
     Json(req): Json<ResizeBvReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(
-        storage::resize_boot_volume(&client, &bv_id, req.size_in_gbs, req.vpus_per_gb).await?,
-    ))
+    let client = client_in(&state, &id, &q.region).await?;
+    Ok(Json(storage::resize_boot_volume(&client, &bv_id, req.size_in_gbs, req.vpus_per_gb).await?))
 }
 
-async fn delete_boot_volume(
-    State(state): State<AppState>,
-    Path((id, bv_id)): Path<(String, String)>,
-) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
+async fn delete_boot_volume(State(state): State<AppState>, Path((id, bv_id)): Path<(String, String)>, Query(q): Query<RegionQ>) -> ApiResult<Value> {
+    let client = client_in(&state, &id, &q.region).await?;
     Ok(Json(storage::delete_boot_volume(&client, &bv_id).await?))
 }
 
@@ -534,77 +905,315 @@ struct BackupBvReq {
 async fn backup_boot_volume(
     State(state): State<AppState>,
     Path((id, bv_id)): Path<(String, String)>,
+    Query(q): Query<RegionQ>,
     Json(req): Json<BackupBvReq>,
 ) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    let name = req
-        .display_name
-        .unwrap_or_else(|| format!("backup-{}", chrono::Utc::now().format("%Y%m%d-%H%M")));
-    Ok(Json(
-        storage::create_boot_volume_backup(&client, &bv_id, &name).await?,
-    ))
+    let client = client_in(&state, &id, &q.region).await?;
+    let name = req.display_name.unwrap_or_else(|| format!("backup-{}", chrono::Utc::now().format("%Y%m%d-%H%M")));
+    Ok(Json(storage::create_boot_volume_backup(&client, &bv_id, &name).await?))
 }
+
+// ============================================================
+// Grabber & tasks
+// ============================================================
 
 async fn list_grab_jobs(State(state): State<AppState>) -> ApiResult<Vec<crate::grabber::GrabJobView>> {
     Ok(Json(state.grabber.list_jobs().await))
 }
 
-async fn start_grab_job(
-    State(state): State<AppState>,
-    Json(req): Json<GrabRequest>,
-) -> ApiResult<crate::grabber::GrabJobView> {
-    let (acc, notify_cfg) = {
-        let cfg = state.config.read().await;
-        let acc = cfg
-            .accounts
-            .iter()
-            .find(|a| a.id == req.account_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Account '{}' not found", req.account_id))?;
-        (acc, cfg.notify.clone())
-    };
+async fn start_grab_job(State(state): State<AppState>, Json(req): Json<GrabRequest>) -> ApiResult<crate::grabber::GrabJobView> {
+    let acc = find_account(&state, &req.account_id).await?;
+    let notify_cfg = state.config.read().await.notify.clone();
     Ok(Json(state.grabber.start_job(acc, notify_cfg, req).await?))
 }
 
-async fn stop_grab_job(
-    State(state): State<AppState>,
-    Path(job_id): Path<String>,
-) -> ApiResult<Value> {
+async fn rerun_grab_job(State(state): State<AppState>, Path(job_id): Path<String>) -> ApiResult<crate::grabber::GrabJobView> {
+    let req = state
+        .grabber
+        .job_request(&job_id)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("任务参数不完整（旧版本创建），请重新创建"))?;
+    let acc = find_account(&state, &req.account_id).await?;
+    let notify_cfg = state.config.read().await.notify.clone();
+    let job = state.grabber.start_job(acc, notify_cfg, req).await?;
+    state.grabber.delete_job(&job_id).await?;
+    Ok(Json(job))
+}
+
+async fn stop_grab_job(State(state): State<AppState>, Path(job_id): Path<String>) -> ApiResult<Value> {
     state.grabber.stop_job(&job_id).await?;
     Ok(Json(json!({ "stopped": job_id })))
 }
 
-async fn delete_grab_job(
-    State(state): State<AppState>,
-    Path(job_id): Path<String>,
-) -> ApiResult<Value> {
+async fn delete_grab_job(State(state): State<AppState>, Path(job_id): Path<String>) -> ApiResult<Value> {
     state.grabber.delete_job(&job_id).await?;
     Ok(Json(json!({ "deleted": job_id })))
 }
+
+async fn list_tasks(State(state): State<AppState>) -> ApiResult<Vec<crate::tasks::TaskView>> {
+    Ok(Json(state.tasks.list().await))
+}
+
+#[derive(Deserialize)]
+struct IpHuntReq {
+    account_id: String,
+    region: Option<String>,
+    #[serde(flatten)]
+    params: HuntParams,
+}
+
+async fn start_ip_hunt(State(state): State<AppState>, Json(req): Json<IpHuntReq>) -> ApiResult<crate::tasks::TaskView> {
+    let acc = find_account(&state, &req.account_id).await?;
+    let region = req.region.filter(|r| !r.is_empty()).unwrap_or_else(|| acc.region.clone());
+    let notify_cfg = state.config.read().await.notify.clone();
+    Ok(Json(state.tasks.start_hunt(acc, region, notify_cfg, req.params).await?))
+}
+
+async fn stop_task(State(state): State<AppState>, Path(task_id): Path<String>) -> ApiResult<Value> {
+    state.tasks.stop(&task_id).await?;
+    Ok(Json(json!({ "stopped": task_id })))
+}
+
+async fn delete_task(State(state): State<AppState>, Path(task_id): Path<String>) -> ApiResult<Value> {
+    state.tasks.delete(&task_id).await?;
+    Ok(Json(json!({ "deleted": task_id })))
+}
+
+// ============================================================
+// Notify & settings
+// ============================================================
 
 async fn get_notify(State(state): State<AppState>) -> ApiResult<NotifyConfig> {
     Ok(Json(state.config.read().await.notify.clone()))
 }
 
-async fn update_notify(
-    State(state): State<AppState>,
-    Json(req): Json<NotifyConfig>,
-) -> ApiResult<NotifyConfig> {
+async fn update_notify(State(state): State<AppState>, Json(req): Json<NotifyConfig>) -> ApiResult<NotifyConfig> {
     let mut cfg = state.config.write().await;
     cfg.notify = req.clone();
-    save_config(&state.config_path, &cfg)?;
+    save(&state, &cfg).await?;
     Ok(Json(req))
 }
 
 async fn test_notify(State(state): State<AppState>) -> ApiResult<Value> {
     let cfg = state.config.read().await.notify.clone();
-    let results =
-        notify::send_notification(&cfg, "测试通知 ✅", "OCI Pilot 通知通道配置成功！").await?;
+    let results = notify::send_notification(&cfg, "测试通知 ✅", "OCI Pilot 通知通道配置成功！").await?;
     Ok(Json(json!({ "results": results })))
 }
 
+fn system_settings_json(cfg: &AppConfig) -> Value {
+    json!({
+        "monitor_interval_min": cfg.monitor_interval_min,
+        "has_panel_password": !cfg.panel_password.trim().is_empty() || env_password().is_some(),
+        "password_from_env": env_password().is_some(),
+        "watch": {
+            "alert_unexpected_stop": cfg.watch.alert_unexpected_stop,
+            "auto_restart": cfg.watch.auto_restart,
+        }
+    })
+}
+
+async fn get_system_settings(State(state): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(system_settings_json(&*state.config.read().await)))
+}
+
+#[derive(Deserialize)]
+struct WatchReq {
+    alert_unexpected_stop: bool,
+    auto_restart: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdateSystemSettingsReq {
+    monitor_interval_min: Option<u64>,
+    panel_password: Option<String>,
+    watch: Option<WatchReq>,
+}
+
+async fn update_system_settings(State(state): State<AppState>, Json(req): Json<UpdateSystemSettingsReq>) -> ApiResult<Value> {
+    let mut cfg = state.config.write().await;
+    if let Some(m) = req.monitor_interval_min {
+        cfg.monitor_interval_min = m;
+    }
+    if let Some(w) = req.watch {
+        cfg.watch.alert_unexpected_stop = w.alert_unexpected_stop;
+        cfg.watch.auto_restart = w.auto_restart;
+    }
+    let mut new_token = None;
+    if let Some(pw) = req.panel_password {
+        let pw = pw.trim().to_string();
+        if pw.is_empty() {
+            ensure!(cfg.security.totp_secret.is_empty(), "请先关闭两步验证，再移除面板密码");
+            cfg.panel_password.clear();
+            cfg.security.tokens.retain(|t| t.kind != "session");
+        } else {
+            ensure!(pw.chars().count() >= 8, "面板密码至少 8 位");
+            cfg.panel_password = crypto::hash_password(&pw);
+            // Changing the password signs out every browser; this one gets a fresh session.
+            cfg.security.tokens.retain(|t| t.kind != "session");
+            let (tok, stored) = issue_token("浏览器会话", "session");
+            cfg.security.tokens.push(stored);
+            new_token = Some(tok);
+        }
+    }
+    save(&state, &cfg).await?;
+    let mut out = system_settings_json(&cfg);
+    out["token"] = json!(new_token);
+    Ok(Json(out))
+}
+
+async fn get_security(State(state): State<AppState>) -> ApiResult<Value> {
+    let cfg = state.config.read().await;
+    let tokens: Vec<Value> = cfg
+        .security
+        .tokens
+        .iter()
+        .map(|t| json!({ "id": t.id, "name": t.name, "prefix": t.prefix, "kind": t.kind, "created_at": t.created_at, "last_used_at": t.last_used_at }))
+        .collect();
+    Ok(Json(json!({
+        "totp_enabled": !cfg.security.totp_secret.is_empty(),
+        "has_password": !cfg.panel_password.is_empty() || env_password().is_some(),
+        "master_key_fingerprint": crypto::master_fingerprint(),
+        "master_key_from_env": crypto::master_key_from_env(),
+        "encrypted_accounts": cfg.accounts.len(),
+        "tokens": tokens,
+    })))
+}
+
+async fn totp_setup(State(state): State<AppState>) -> ApiResult<Value> {
+    {
+        let cfg = state.config.read().await;
+        ensure!(!cfg.panel_password.is_empty() || env_password().is_some(), "请先设置面板密码，再开启两步验证");
+    }
+    let secret = crypto::totp_new_secret();
+    *state.pending_totp.lock().await = Some(secret.clone());
+    let uri = format!("otpauth://totp/OCI%20Pilot:admin?secret={}&issuer=OCI%20Pilot&algorithm=SHA1&digits=6&period=30", secret);
+    Ok(Json(json!({ "secret": secret, "uri": uri })))
+}
+
+#[derive(Deserialize)]
+struct CodeReq {
+    code: String,
+}
+
+async fn totp_enable(State(state): State<AppState>, Json(req): Json<CodeReq>) -> ApiResult<Value> {
+    let secret = state.pending_totp.lock().await.clone().ok_or_else(|| anyhow::anyhow!("请先生成密钥"))?;
+    ensure!(crypto::totp_verify(&secret, &req.code), "验证码不正确，请确认手机时间准确");
+    let mut cfg = state.config.write().await;
+    cfg.security.totp_secret = secret;
+    save(&state, &cfg).await?;
+    *state.pending_totp.lock().await = None;
+    Ok(Json(json!({ "totp_enabled": true })))
+}
+
+async fn totp_disable(State(state): State<AppState>, Json(req): Json<CodeReq>) -> ApiResult<Value> {
+    let mut cfg = state.config.write().await;
+    ensure!(crypto::totp_verify(&cfg.security.totp_secret, &req.code), "验证码不正确");
+    cfg.security.totp_secret.clear();
+    save(&state, &cfg).await?;
+    Ok(Json(json!({ "totp_enabled": false })))
+}
+
+fn issue_token(name: &str, kind: &str) -> (String, StoredToken) {
+    let raw = format!("{}_{}", if kind == "api" { "ocp" } else { "ocs" }, crypto::random_token(24));
+    let stored = StoredToken {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: name.to_string(),
+        hash: crypto::sha256_hex(&raw),
+        prefix: raw.chars().take(10).collect(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        last_used_at: None,
+        kind: kind.to_string(),
+    };
+    (raw, stored)
+}
+
+#[derive(Deserialize)]
+struct NewTokenReq {
+    name: String,
+}
+
+async fn create_api_token(State(state): State<AppState>, Json(req): Json<NewTokenReq>) -> ApiResult<Value> {
+    let name = req.name.trim();
+    ensure!(!name.is_empty(), "请填写令牌名称");
+    let mut cfg = state.config.write().await;
+    ensure!(!cfg.panel_password.is_empty() || env_password().is_some(), "面板未设置密码时 API 无需令牌；请先设置面板密码");
+    let (raw, stored) = issue_token(name, "api");
+    let id = stored.id.clone();
+    cfg.security.tokens.push(stored);
+    save(&state, &cfg).await?;
+    Ok(Json(json!({ "id": id, "token": raw })))
+}
+
+async fn revoke_token(State(state): State<AppState>, Path(token_id): Path<String>) -> ApiResult<Value> {
+    let mut cfg = state.config.write().await;
+    cfg.security.tokens.retain(|t| t.id != token_id);
+    save(&state, &cfg).await?;
+    Ok(Json(json!({ "revoked": token_id })))
+}
+
+async fn rotate_master_key(State(state): State<AppState>) -> ApiResult<Value> {
+    let cfg = state.config.write().await;
+    // Write a sealed copy with the old key first so a crash mid-rotation is recoverable.
+    let bak = state.config_path.with_file_name(format!("config.pre-rotate-{}.json", chrono::Utc::now().format("%Y%m%d%H%M%S")));
+    std::fs::write(&bak, crate::config::sealed_json(&cfg)?)?;
+    crypto::rotate_master_key()?;
+    save(&state, &cfg).await?;
+    let _ = std::fs::remove_file(&bak);
+    Ok(Json(json!({ "master_key_fingerprint": crypto::master_fingerprint() })))
+}
+
+#[derive(Deserialize)]
+struct ExportReq {
+    password: String,
+}
+
+/// Full config (accounts with keys, proxies, notify, watch rules) sealed with a user password.
+/// Sessions/API tokens and the panel password are deliberately excluded.
+async fn backup_export(State(state): State<AppState>, Json(req): Json<ExportReq>) -> ApiResult<crypto::BackupEnvelope> {
+    let mut cfg = state.config.read().await.clone();
+    cfg.security = Default::default();
+    cfg.panel_password.clear();
+    let plain = serde_json::to_string(&cfg)?;
+    Ok(Json(crypto::backup_seal(&req.password, &plain)?))
+}
+
+#[derive(Deserialize)]
+struct ImportReq {
+    password: String,
+    backup: crypto::BackupEnvelope,
+    /// "merge" (default): add accounts not present yet; "replace": accounts + notify + watch replaced
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn backup_import(State(state): State<AppState>, Json(req): Json<ImportReq>) -> ApiResult<Value> {
+    let plain = crypto::backup_open(&req.password, &req.backup)?;
+    let incoming: AppConfig = serde_json::from_str(&plain)?;
+    let mut cfg = state.config.write().await;
+    let replace = req.mode.as_deref() == Some("replace");
+    let (mut added, mut skipped) = (0usize, 0usize);
+    if replace {
+        added = incoming.accounts.len();
+        cfg.accounts = incoming.accounts;
+        cfg.notify = incoming.notify;
+        cfg.watch = incoming.watch;
+        cfg.monitor_interval_min = incoming.monitor_interval_min;
+    } else {
+        for a in incoming.accounts {
+            if cfg.accounts.iter().any(|x| x.id == a.id || same_identity(x, &a)) {
+                skipped += 1;
+            } else {
+                cfg.accounts.push(a);
+                added += 1;
+            }
+        }
+    }
+    save(&state, &cfg).await?;
+    Ok(Json(json!({ "added": added, "skipped": skipped, "mode": if replace { "replace" } else { "merge" } })))
+}
+
 // ============================================================
-// Fleet APIs (Concurrent multi-account operations for 10-50+)
+// Fleet
 // ============================================================
 
 #[derive(serde::Serialize)]
@@ -624,6 +1233,7 @@ struct FleetSummary {
     arm_memory_gb_free: f64,
     orphaned_volumes: usize,
     active_grab_jobs: usize,
+    active_tasks: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -634,13 +1244,8 @@ struct FleetOverviewResp {
 
 async fn fleet_overview(State(state): State<AppState>) -> ApiResult<FleetOverviewResp> {
     let accounts = state.config.read().await.accounts.clone();
-    let active_grab_jobs = state
-        .grabber
-        .list_jobs()
-        .await
-        .into_iter()
-        .filter(|j| j.status == "RUNNING")
-        .count();
+    let active_grab_jobs = state.grabber.list_jobs().await.into_iter().filter(|j| j.status == "RUNNING").count();
+    let active_tasks = state.tasks.list().await.into_iter().filter(|t| t.status == "RUNNING").count();
 
     let mut set = JoinSet::new();
     for (idx, acc) in accounts.into_iter().enumerate() {
@@ -649,85 +1254,44 @@ async fn fleet_overview(State(state): State<AppState>) -> ApiResult<FleetOvervie
             match OciClient::new(acc.clone()) {
                 Ok(client) => {
                     let health = identity::health_check(&client).await;
-                    let audit = if health.status == "ALIVE" {
-                        identity::free_tier_audit(&client).await.ok()
-                    } else {
-                        None
-                    };
-                    (
-                        idx,
-                        FleetAccountItem {
-                            account: summary,
-                            health,
-                            audit,
-                        },
-                    )
+                    let audit = if health.status == "ALIVE" { identity::free_tier_audit(&client).await.ok() } else { None };
+                    (idx, FleetAccountItem { account: summary, health, audit })
                 }
-                Err(e) => (
-                    idx,
-                    FleetAccountItem {
-                        account: summary,
-                        health: identity::HealthReport {
-                            account_id: acc.id,
-                            account_name: acc.name,
-                            region: acc.region,
-                            status: "ERROR".to_string(),
-                            http_status: 0,
-                            latency_ms: 0,
-                            availability_domains: vec![],
-                            message: format!("私钥解析失败: {}", e),
-                        },
-                        audit: None,
-                    },
-                ),
+                Err(e) => (idx, FleetAccountItem { account: summary, health: key_error_report(&acc, e), audit: None }),
             }
         });
     }
-
     let mut indexed = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok(item) = res {
-            indexed.push(item);
-        }
+    while let Some(Ok(item)) = set.join_next().await {
+        indexed.push(item);
     }
     indexed.sort_by_key(|(idx, _)| *idx);
     let items: Vec<FleetAccountItem> = indexed.into_iter().map(|(_, item)| item).collect();
 
-    let mut alive_accounts = 0usize;
-    let mut total_instances = 0usize;
-    let mut running_instances = 0usize;
-    let mut arm_ocpus_free = 0.0;
-    let mut arm_memory_gb_free = 0.0;
-    let mut orphaned_volumes = 0usize;
-
+    let mut s = FleetSummary {
+        total_accounts: items.len(),
+        alive_accounts: 0,
+        total_instances: 0,
+        running_instances: 0,
+        arm_ocpus_free: 0.0,
+        arm_memory_gb_free: 0.0,
+        orphaned_volumes: 0,
+        active_grab_jobs,
+        active_tasks,
+    };
     for it in &items {
         if it.health.status == "ALIVE" {
-            alive_accounts += 1;
+            s.alive_accounts += 1;
         }
         if let Some(ref a) = it.audit {
-            total_instances += a.total_instances;
-            running_instances += a.running_instances;
-            arm_ocpus_free += (a.arm_ocpus_limit - a.arm_ocpus_used).max(0.0);
-            arm_memory_gb_free += (a.arm_memory_gb_limit - a.arm_memory_gb_used).max(0.0);
-            orphaned_volumes += a.orphaned_volumes_count;
+            s.total_instances += a.total_instances;
+            s.running_instances += a.running_instances;
+            s.arm_ocpus_free += (a.arm_ocpus_limit - a.arm_ocpus_used).max(0.0);
+            s.arm_memory_gb_free += (a.arm_memory_gb_limit - a.arm_memory_gb_used).max(0.0);
+            s.orphaned_volumes += a.orphaned_volumes_count;
         }
     }
-
-    let summary = FleetSummary {
-        total_accounts: items.len(),
-        alive_accounts,
-        total_instances,
-        running_instances,
-        arm_ocpus_free,
-        arm_memory_gb_free,
-        orphaned_volumes,
-        active_grab_jobs,
-    };
-
-    Ok(Json(FleetOverviewResp {
-        summary,
-        accounts: items,
-    }))
+    Ok(Json(FleetOverviewResp { summary: s, accounts: items }))
 }
 
 #[derive(serde::Serialize)]
@@ -745,132 +1309,72 @@ async fn fleet_instances(State(state): State<AppState>) -> ApiResult<Vec<FleetIn
     let mut set = JoinSet::new();
     for acc in accounts {
         set.spawn(async move {
-            let client = OciClient::new(acc.clone()).ok()?;
-            let insts = compute::list_instances_enriched(&client).await.ok()?;
-            let list: Vec<FleetInstance> = insts
-                .into_iter()
-                .map(|instance| FleetInstance {
-                    account_id: acc.id.clone(),
-                    account_name: acc.name.clone(),
-                    tenancy_name: acc.tenancy_name.clone(),
-                    user_email: acc.user_email.clone(),
-                    instance,
-                })
-                .collect();
-            Some(list)
+            let insts = instances_for(&acc, &None).await.ok()?;
+            Some(
+                insts
+                    .into_iter()
+                    .map(|instance| FleetInstance {
+                        account_id: acc.id.clone(),
+                        account_name: acc.name.clone(),
+                        tenancy_name: acc.tenancy_name.clone(),
+                        user_email: acc.user_email.clone(),
+                        instance,
+                    })
+                    .collect::<Vec<_>>(),
+            )
         });
     }
-
     let mut all = Vec::new();
     while let Some(res) = set.join_next().await {
         if let Ok(Some(mut list)) = res {
             all.append(&mut list);
         }
     }
-    all.sort_by(|a, b| {
-        a.instance
-            .region
-            .cmp(&b.instance.region)
-            .then_with(|| a.instance.display_name.cmp(&b.instance.display_name))
-    });
+    all.sort_by(|a, b| a.instance.region.cmp(&b.instance.region).then_with(|| a.instance.display_name.cmp(&b.instance.display_name)));
     Ok(Json(all))
 }
 
 #[derive(Deserialize)]
 struct FleetBatchGrabReq {
     account_ids: Vec<String>,
-    #[serde(default = "default_fleet_name")]
-    display_name: String,
-    #[serde(default = "default_fleet_shape")]
-    shape: String,
-    #[serde(default = "default_fleet_ocpus")]
-    ocpus: f64,
-    #[serde(default = "default_fleet_mem")]
-    memory_in_gbs: f64,
-    #[serde(default = "default_fleet_disk")]
-    boot_volume_gb: i64,
-    #[serde(default = "default_fleet_interval")]
-    interval_sec: u64,
-    #[serde(default)]
-    os_filter: Option<String>,
-    #[serde(default)]
-    ssh_public_key: Option<String>,
-    #[serde(default)]
-    cloud_init_script: Option<String>,
+    #[serde(flatten)]
+    template: GrabTemplate,
 }
 
-fn default_fleet_name() -> String {
-    "oci-arm-2c12g".to_string()
-}
-fn default_fleet_shape() -> String {
-    "VM.Standard.A1.Flex".to_string()
-}
-fn default_fleet_ocpus() -> f64 {
-    2.0
-}
-fn default_fleet_mem() -> f64 {
-    12.0
-}
-fn default_fleet_disk() -> i64 {
-    50
-}
-fn default_fleet_interval() -> u64 {
-    40
+/// GrabRequest minus account_id (applied to every selected account).
+#[derive(Deserialize)]
+struct GrabTemplate {
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
 }
 
-async fn fleet_batch_grab(
-    State(state): State<AppState>,
-    Json(req): Json<FleetBatchGrabReq>,
-) -> ApiResult<Value> {
+async fn fleet_batch_grab(State(state): State<AppState>, Json(req): Json<FleetBatchGrabReq>) -> ApiResult<Value> {
     let (accounts, notify_cfg) = {
         let cfg = state.config.read().await;
-        let accs: Vec<AccountConfig> = cfg
-            .accounts
-            .iter()
-            .filter(|a| req.account_ids.contains(&a.id))
-            .cloned()
-            .collect();
+        let accs: Vec<AccountConfig> = cfg.accounts.iter().filter(|a| req.account_ids.contains(&a.id)).cloned().collect();
         (accs, cfg.notify.clone())
     };
-
     let mut set = JoinSet::new();
     for acc in accounts {
         let grabber = state.grabber.clone();
         let notify = notify_cfg.clone();
-        let job_req = GrabRequest {
-            account_id: acc.id.clone(),
-            display_name: req.display_name.clone(),
-            shape: req.shape.clone(),
-            ocpus: req.ocpus,
-            memory_in_gbs: req.memory_in_gbs,
-            boot_volume_gb: req.boot_volume_gb,
-            interval_sec: req.interval_sec,
-            os_filter: req.os_filter.clone(),
-            image_id: None,
-            subnet_id: None,
-            ssh_public_key: req.ssh_public_key.clone(),
-            cloud_init_script: req.cloud_init_script.clone(),
-        };
+        let mut m = req.template.rest.clone();
+        m.insert("account_id".into(), json!(acc.id));
+        let parsed: Result<GrabRequest, _> = serde_json::from_value(Value::Object(m));
         set.spawn(async move {
-            let label = acc.tenancy_name.clone().unwrap_or_else(|| acc.name.clone());
-            match grabber.start_job(acc, notify, job_req).await {
-                Ok(v) => Ok(v),
-                Err(e) => Err((label, format!("{:#}", e))),
-            }
+            let label = acc.label();
+            let job_req = parsed.map_err(|e| (label.clone(), e.to_string()))?;
+            grabber.start_job(acc, notify, job_req).await.map_err(|e| (label, format!("{:#}", e)))
         });
     }
-
     let mut started = Vec::new();
     let mut failed = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok(inner) = res {
-            match inner {
-                Ok(job) => started.push(job),
-                Err((acc, error)) => failed.push(json!({ "account": acc, "error": error })),
-            }
+    while let Some(Ok(inner)) = set.join_next().await {
+        match inner {
+            Ok(job) => started.push(job),
+            Err((acc, error)) => failed.push(json!({ "account": acc, "error": error })),
         }
     }
-
     Ok(Json(json!({ "started": started, "failed": failed })))
 }
 
@@ -879,46 +1383,40 @@ struct FleetAccountIdsReq {
     account_ids: Vec<String>,
 }
 
-async fn fleet_batch_open_ports(
-    State(state): State<AppState>,
-    Json(req): Json<FleetAccountIdsReq>,
-) -> ApiResult<Value> {
+async fn fleet_batch_open_ports(State(state): State<AppState>, Json(req): Json<FleetAccountIdsReq>) -> ApiResult<Value> {
     let accounts: Vec<AccountConfig> = {
         let cfg = state.config.read().await;
-        cfg.accounts
-            .iter()
-            .filter(|a| req.account_ids.contains(&a.id))
-            .cloned()
-            .collect()
+        cfg.accounts.iter().filter(|a| req.account_ids.contains(&a.id)).cloned().collect()
     };
-
     let mut set = JoinSet::new();
     for acc in accounts {
         set.spawn(async move {
-            let label = acc.tenancy_name.clone().unwrap_or_else(|| acc.name.clone());
-            let client = match OciClient::new(acc) {
+            let label = acc.label();
+            let base = match OciClient::new(acc.clone()) {
                 Ok(c) => c,
                 Err(e) => return json!({ "account": label, "ok": false, "error": format!("{:#}", e) }),
             };
-            let lists = match network::list_security_lists(&client).await {
-                Ok(l) => l,
-                Err(e) => return json!({ "account": label, "ok": false, "error": format!("{:#}", e) }),
-            };
             let mut opened = 0usize;
-            for sl in lists {
-                if network::open_all_ports(&client, &sl.id).await.is_ok() {
-                    opened += 1;
+            let mut err = None;
+            for r in acc.regions() {
+                let client = base.with_region(&r);
+                match network::list_security_lists(&client).await {
+                    Ok(lists) => {
+                        for sl in lists {
+                            if network::open_all_ports(&client, &sl.id).await.is_ok() {
+                                opened += 1;
+                            }
+                        }
+                    }
+                    Err(e) => err = Some(format!("{}: {:#}", r, e)),
                 }
             }
-            json!({ "account": label, "ok": true, "opened_lists": opened })
+            json!({ "account": label, "ok": err.is_none() || opened > 0, "opened_lists": opened, "error": err })
         });
     }
-
     let mut results = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok(v) = res {
-            results.push(v);
-        }
+    while let Some(Ok(v)) = set.join_next().await {
+        results.push(v);
     }
     Ok(Json(json!({ "results": results })))
 }
@@ -928,60 +1426,41 @@ struct BatchAddAccountsReq {
     items: Vec<AddAccountReq>,
 }
 
-async fn batch_add_accounts(
-    State(state): State<AppState>,
-    Json(req): Json<BatchAddAccountsReq>,
-) -> ApiResult<Value> {
+async fn batch_add_accounts(State(state): State<AppState>, Json(req): Json<BatchAddAccountsReq>) -> ApiResult<Value> {
     let mut set = JoinSet::new();
     for (idx, item) in req.items.into_iter().enumerate() {
         set.spawn(async move {
-            let provided_name = item.name.unwrap_or_default().trim().to_string();
-            let mut acc = match parse_oci_ini(
-                provided_name.clone(),
-                &item.ini_config,
-                item.private_key_pem,
-                item.default_ssh_pub_key,
-            ) {
-                Ok(a) => a,
-                Err(e) => return Err((idx, provided_name, format!("{:#}", e))),
-            };
-            let client = match OciClient::new(acc.clone()) {
-                Ok(c) => c,
-                Err(e) => return Err((idx, provided_name, format!("{:#}", e))),
-            };
-            let ident = identity::fetch_account_identity(&client).await;
-            acc.tenancy_name = ident.tenancy_name.clone();
-            acc.user_email = ident.user_email.clone();
-            if provided_name.is_empty() {
-                acc.name = ident
-                    .tenancy_name
-                    .or(ident.user_email)
-                    .unwrap_or_else(|| acc.region.clone());
-            }
-            Ok(acc)
+            let name = item.name.clone().unwrap_or_default();
+            build_account(item).await.map_err(|e| (idx, name, format!("{:#}", e)))
         });
     }
-
-    let mut added_accounts = Vec::new();
+    let mut built = Vec::new();
     let mut failed = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok(inner) = res {
-            match inner {
-                Ok(acc) => added_accounts.push(acc),
-                Err((idx, name, error)) => failed.push(json!({ "index": idx, "name": name, "error": error })),
-            }
+    while let Some(Ok(inner)) = set.join_next().await {
+        match inner {
+            Ok(acc) => built.push(acc),
+            Err((idx, name, error)) => failed.push(json!({ "index": idx, "name": name, "error": error })),
         }
     }
-
-    let summaries: Vec<AccountSummary> = added_accounts.iter().map(AccountConfig::redacted).collect();
-    if !added_accounts.is_empty() {
-        let mut cfg = state.config.write().await;
-        cfg.accounts.extend(added_accounts);
-        save_config(&state.config_path, &cfg)?;
+    let mut cfg = state.config.write().await;
+    let mut added = Vec::new();
+    for acc in built {
+        if cfg.accounts.iter().any(|a| same_identity(a, &acc)) {
+            failed.push(json!({ "index": -1, "name": acc.label(), "error": "已导入过" }));
+        } else {
+            added.push(acc.redacted());
+            cfg.accounts.push(acc);
+        }
     }
-
-    Ok(Json(json!({ "added": summaries, "failed": failed })))
+    if !added.is_empty() {
+        save(&state, &cfg).await?;
+    }
+    Ok(Json(json!({ "added": added, "failed": failed })))
 }
+
+// ============================================================
+// Server, auth, background monitor
+// ============================================================
 
 pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     let config_path = crate::config::default_config_path();
@@ -990,8 +1469,24 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
         config_path,
         config: Arc::new(RwLock::new(cfg)),
         grabber: GrabberManager::default(),
+        tasks: TaskManager::default(),
+        manual_ops: Arc::new(Mutex::new(HashMap::new())),
+        pending_totp: Arc::new(Mutex::new(None)),
     };
-    spawn_health_monitor(state.clone());
+    {
+        let (accounts, notify_cfg) = {
+            let c = state.config.read().await;
+            (c.accounts.clone(), c.notify.clone())
+        };
+        let s2 = state.clone();
+        tokio::spawn(async move {
+            s2.grabber.resume_jobs(&accounts, &notify_cfg).await;
+            s2.tasks.resume_all(&accounts, &notify_cfg).await;
+        });
+    }
+    spawn_monitor(state.clone());
+    crate::automation::spawn(state.clone());
+    crate::tgbot::spawn(state.clone());
     let app = build_router(state);
     let addr = format!("{}:{}", host, port);
     tracing::info!("OCI Pilot Web + API listening on http://{}", addr);
@@ -1000,140 +1495,141 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn effective_password(state: &AppState) -> String {
-    if let Ok(env_pw) = std::env::var("OCI_PILOT_PASSWORD") {
-        if !env_pw.trim().is_empty() {
-            return env_pw.trim().to_string();
-        }
-    }
-    state.config.read().await.panel_password.trim().to_string()
+fn env_password() -> Option<String> {
+    std::env::var("OCI_PILOT_PASSWORD").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-async fn auth_middleware(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Response {
-    let pw = effective_password(&state).await;
-    if pw.is_empty() {
+async fn auth_enabled(state: &AppState) -> bool {
+    env_password().is_some() || !state.config.read().await.panel_password.is_empty()
+}
+
+async fn check_password(state: &AppState, pw: &str) -> bool {
+    if let Some(env) = env_password() {
+        return crypto::constant_eq(env.as_bytes(), pw.trim().as_bytes());
+    }
+    crypto::verify_password(&state.config.read().await.panel_password, pw.trim())
+}
+
+fn bearer(req: &Request) -> Option<String> {
+    let h = req.headers();
+    h.get("x-pilot-token")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from)
+        .or_else(|| h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(String::from))
+        .filter(|s| !s.is_empty())
+}
+
+async fn auth_middleware(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if !auth_enabled(&state).await {
         return next.run(req).await;
     }
-    let token = req
-        .headers()
-        .get("x-pilot-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if token == pw {
-        next.run(req).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Unauthorized: invalid or missing panel password" })),
-        )
-            .into_response()
+    if let Some(tok) = bearer(&req) {
+        let h = crypto::sha256_hex(&tok);
+        let mut ok = false;
+        {
+            let mut cfg = state.config.write().await;
+            if let Some(t) = cfg.security.tokens.iter_mut().find(|t| crypto::constant_eq(t.hash.as_bytes(), h.as_bytes())) {
+                t.last_used_at = Some(chrono::Utc::now().to_rfc3339());
+                ok = true;
+            }
+        }
+        if ok {
+            return next.run(req).await;
+        }
     }
+    (StatusCode::UNAUTHORIZED, Json(json!({ "error": "未登录或登录已过期" }))).into_response()
 }
 
 async fn auth_status(State(state): State<AppState>) -> ApiResult<Value> {
-    let pw = effective_password(&state).await;
-    Ok(Json(json!({ "locked": !pw.is_empty() })))
+    let cfg = state.config.read().await;
+    Ok(Json(json!({
+        "locked": env_password().is_some() || !cfg.panel_password.is_empty(),
+        "totp": !cfg.security.totp_secret.is_empty(),
+    })))
 }
 
 #[derive(Deserialize)]
 struct LoginReq {
     password: String,
+    #[serde(default)]
+    code: Option<String>,
 }
+
+static LOGIN_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 async fn auth_login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> Response {
-    let pw = effective_password(&state).await;
-    if pw.is_empty() || req.password == pw {
-        (StatusCode::OK, Json(json!({ "ok": true, "token": pw }))).into_response()
-    } else {
-        (StatusCode::UNAUTHORIZED, Json(json!({ "error": "密码错误" }))).into_response()
+    let fails = LOGIN_FAILS.load(std::sync::atomic::Ordering::Relaxed);
+    if fails > 3 {
+        // Slow down brute force: grows to a few seconds per attempt.
+        tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(fails.min(15)))).await;
     }
-}
-
-async fn get_system_settings(State(state): State<AppState>) -> ApiResult<Value> {
-    let cfg = state.config.read().await;
-    Ok(Json(json!({
-        "monitor_interval_min": cfg.monitor_interval_min,
-        "has_panel_password": !cfg.panel_password.trim().is_empty()
-    })))
-}
-
-#[derive(Deserialize)]
-struct UpdateSystemSettingsReq {
-    monitor_interval_min: u64,
-    panel_password: Option<String>,
-}
-
-async fn update_system_settings(
-    State(state): State<AppState>,
-    Json(req): Json<UpdateSystemSettingsReq>,
-) -> ApiResult<Value> {
+    if !auth_enabled(&state).await {
+        return (StatusCode::OK, Json(json!({ "ok": true, "token": "" }))).into_response();
+    }
+    if !check_password(&state, &req.password).await {
+        LOGIN_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "密码错误" }))).into_response();
+    }
+    let totp = state.config.read().await.security.totp_secret.clone();
+    if !totp.is_empty() {
+        match req.code.as_deref().filter(|c| !c.trim().is_empty()) {
+            None => return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请输入两步验证码", "need_totp": true }))).into_response(),
+            Some(c) if !crypto::totp_verify(&totp, c) => {
+                LOGIN_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "验证码错误", "need_totp": true }))).into_response();
+            }
+            _ => {}
+        }
+    }
+    LOGIN_FAILS.store(0, std::sync::atomic::Ordering::Relaxed);
+    let (raw, stored) = issue_token("浏览器会话", "session");
     let mut cfg = state.config.write().await;
-    cfg.monitor_interval_min = req.monitor_interval_min;
-    if let Some(pw) = req.panel_password {
-        cfg.panel_password = pw.trim().to_string();
+    cfg.security.tokens.push(stored);
+    // Keep at most 20 browser sessions.
+    let sessions = cfg.security.tokens.iter().filter(|t| t.kind == "session").count();
+    if sessions > 20 {
+        let mut drop = sessions - 20;
+        cfg.security.tokens.retain(|t| {
+            if t.kind == "session" && drop > 0 {
+                drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
     }
-    save_config(&state.config_path, &cfg)?;
-    Ok(Json(json!({
-        "monitor_interval_min": cfg.monitor_interval_min,
-        "has_panel_password": !cfg.panel_password.trim().is_empty()
-    })))
+    let _ = save(&state, &cfg).await;
+    (StatusCode::OK, Json(json!({ "ok": true, "token": raw }))).into_response()
 }
 
-async fn list_api_keys(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Vec<identity::ApiKeyInfo>> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(identity::list_api_keys(&client).await?))
+async fn auth_logout(State(state): State<AppState>, req: Request) -> ApiResult<Value> {
+    if let Some(tok) = bearer(&req) {
+        let h = crypto::sha256_hex(&tok);
+        let mut cfg = state.config.write().await;
+        cfg.security.tokens.retain(|t| !(t.kind == "session" && t.hash == h));
+        save(&state, &cfg).await?;
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
-async fn delete_api_key(
-    State(state): State<AppState>,
-    Path((id, fp)): Path<(String, String)>,
-) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(identity::delete_api_key(&client, &fp).await?))
-}
-
-async fn enable_ipv6(
-    State(state): State<AppState>,
-    Path((id, inst_id)): Path<(String, String)>,
-) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(network::enable_ipv6_for_instance(&client, &inst_id).await?))
-}
-
-#[derive(Deserialize)]
-struct ReinstallReq {
-    image_id: String,
-    boot_volume_gb: Option<i64>,
-}
-
-async fn reinstall_os(
-    State(state): State<AppState>,
-    Path((id, inst_id)): Path<(String, String)>,
-    Json(req): Json<ReinstallReq>,
-) -> ApiResult<Value> {
-    let client = get_client(&state, &id).await?;
-    Ok(Json(
-        compute::reinstall_instance_os(client, inst_id, req.image_id, req.boot_volume_gb.unwrap_or(50))
-            .await?,
-    ))
-}
-
-fn spawn_health_monitor(state: AppState) {
+/// Periodic health probe + instance watch (unexpected stop alert / auto restart).
+fn spawn_monitor(state: AppState) {
     tokio::spawn(async move {
         let mut last_status: HashMap<String, String> = HashMap::new();
+        let mut last_inst: HashMap<String, String> = HashMap::new();
         let mut elapsed_min: u64 = 0;
+        let mut ticks: u64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let (interval_min, accounts, notify_cfg) = {
+            ticks += 1;
+            // Persist token last-used stamps every 10 minutes.
+            if ticks % 10 == 0 {
                 let cfg = state.config.read().await;
-                (cfg.monitor_interval_min, cfg.accounts.clone(), cfg.notify.clone())
+                let _ = save(&state, &cfg).await;
+            }
+            let (interval_min, accounts, notify_cfg, watch) = {
+                let cfg = state.config.read().await;
+                (cfg.monitor_interval_min, cfg.accounts.clone(), cfg.notify.clone(), cfg.watch.clone())
             };
             if interval_min == 0 || accounts.is_empty() {
                 elapsed_min = 0;
@@ -1147,26 +1643,59 @@ fn spawn_health_monitor(state: AppState) {
 
             let mut alerts = Vec::new();
             for acc in accounts {
-                if let Ok(client) = OciClient::new(acc.clone()) {
-                    let report = identity::health_check(&client).await;
-                    let prev = last_status.insert(acc.id.clone(), report.status.clone());
-                    if report.status != "ALIVE" && prev.as_deref() != Some(report.status.as_str()) {
-                        let label = acc.tenancy_name.unwrap_or(acc.name);
-                        alerts.push(format!(
-                            "• {} ({}): {} — {}",
-                            label, acc.region, report.status, report.message
-                        ));
+                let Ok(client) = OciClient::new(acc.clone()) else { continue };
+                let report = identity::health_check(&client).await;
+                let prev = last_status.insert(acc.id.clone(), report.status.clone());
+                if report.status != "ALIVE" {
+                    if prev.as_deref() != Some(report.status.as_str()) {
+                        crate::automation::emit(
+                            crate::automation::Event::new("account_failed", &acc, &acc.region).detail(format!("{} — {}", report.status, report.message)),
+                        );
+                        alerts.push(format!("• {} ({}): {} — {}", acc.label(), acc.region, report.status, report.message));
                     }
+                    continue;
+                }
+                if !(watch.alert_unexpected_stop || watch.auto_restart) {
+                    continue;
+                }
+                let Ok(insts) = instances_for(&acc, &None).await else { continue };
+                for i in insts {
+                    let before = last_inst.insert(i.id.clone(), i.lifecycle_state.clone());
+                    let stopped_now = matches!(i.lifecycle_state.as_str(), "STOPPED" | "STOPPING");
+                    if before.as_deref() != Some("RUNNING") || !stopped_now {
+                        continue;
+                    }
+                    let manual = state
+                        .manual_ops
+                        .lock()
+                        .await
+                        .get(&i.id)
+                        .map(|t| t.elapsed() < std::time::Duration::from_secs(30 * 60))
+                        .unwrap_or(false);
+                    if manual {
+                        continue;
+                    }
+                    crate::automation::emit(
+                        crate::automation::Event::new("instance_stopped", &acc, &i.region)
+                            .instance(&i.id, &i.display_name)
+                            .ip(i.public_ip.clone())
+                            .detail(format!("状态 {}", i.lifecycle_state)),
+                    );
+                    let mut line = format!("• {} / {} ({}) 意外停止", acc.label(), i.display_name, i.region);
+                    if watch.auto_restart && i.lifecycle_state == "STOPPED" {
+                        let c = client.with_region(&i.region);
+                        match compute::instance_action(&c, &i.id, "START").await {
+                            Ok(_) => line.push_str("，已自动开机"),
+                            Err(e) => line.push_str(&format!("，自动开机失败：{:#}", e)),
+                        }
+                    }
+                    alerts.push(line);
                 }
             }
             if !alerts.is_empty() {
-                let _ = notify::send_notification(
-                    &notify_cfg,
-                    "账号巡检异常告警 ⚠️",
-                    &alerts.join("\n"),
-                )
-                .await;
+                let _ = notify::send_notification(&notify_cfg, "巡检告警 ⚠️", &alerts.join("\n")).await;
             }
         }
     });
 }
+

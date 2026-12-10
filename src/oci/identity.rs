@@ -76,7 +76,7 @@ pub struct ApiKeyInfo {
 
 pub async fn list_api_keys(client: &OciClient) -> Result<Vec<ApiKeyInfo>> {
     let path = format!("/20160918/users/{}/apiKeys", client.account.user);
-    let val = client.get(&client.identity_host(), &path).await?;
+    let val = client.get(&client.home_identity_host(), &path).await?;
     let cur_fp = client.account.fingerprint.to_ascii_lowercase();
     let keys = val
         .as_array()
@@ -114,7 +114,7 @@ pub async fn delete_api_key(client: &OciClient, fingerprint: &str) -> Result<Val
         "/20160918/users/{}/apiKeys/{}",
         client.account.user, fingerprint
     );
-    client.delete(&client.identity_host(), &path).await
+    client.delete(&client.home_identity_host(), &path).await
 }
 
 pub async fn list_availability_domains(client: &OciClient) -> Result<Vec<String>> {
@@ -157,7 +157,7 @@ pub async fn health_check(client: &OciClient) -> HealthReport {
                 HealthReport {
                     account_id: client.account.id.clone(),
                     account_name: client.account.name.clone(),
-                    region: client.account.region.clone(),
+                    region: client.region.clone(),
                     status: "ALIVE".to_string(),
                     http_status: resp.status,
                     latency_ms,
@@ -186,7 +186,7 @@ pub async fn health_check(client: &OciClient) -> HealthReport {
                 HealthReport {
                     account_id: client.account.id.clone(),
                     account_name: client.account.name.clone(),
-                    region: client.account.region.clone(),
+                    region: client.region.clone(),
                     status: status.to_string(),
                     http_status: resp.status,
                     latency_ms,
@@ -198,7 +198,7 @@ pub async fn health_check(client: &OciClient) -> HealthReport {
         Err(err) => HealthReport {
             account_id: client.account.id.clone(),
             account_name: client.account.name.clone(),
-            region: client.account.region.clone(),
+            region: client.region.clone(),
             status: "ERROR".to_string(),
             http_status: 0,
             latency_ms: start.elapsed().as_millis(),
@@ -252,11 +252,18 @@ pub async fn free_tier_audit(client: &OciClient) -> Result<FreeTierAudit> {
         }
     }
 
+    // Real tenancy limits (some free tenancies are capped below the advertised 4C/24G).
+    let gov = crate::oci::governance::limit_total;
+    let (arm_c, arm_m) = tokio::join!(
+        gov(client, "compute", "standard-a1-core-regional-count"),
+        gov(client, "compute", "standard-a1-memory-regional-count")
+    );
+
     Ok(FreeTierAudit {
         arm_ocpus_used: arm_ocpus,
-        arm_ocpus_limit: 4.0,
+        arm_ocpus_limit: arm_c.unwrap_or(4.0),
         arm_memory_gb_used: arm_mem,
-        arm_memory_gb_limit: 24.0,
+        arm_memory_gb_limit: arm_m.unwrap_or(24.0),
         amd_micro_used: amd_micro,
         amd_micro_limit: 2,
         boot_volume_gb_used: boot_gb,
