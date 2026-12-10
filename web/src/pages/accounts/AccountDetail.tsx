@@ -115,6 +115,11 @@ export function AccountDetail({ accountId }: { accountId: string }) {
               {acc.user_email && <span>{acc.user_email}</span>}
               {acc.account_type === 'FREE' && <Badge tone="good">永久免费</Badge>}
               {acc.account_type === 'PAID' && <Badge tone="info">试用/付费</Badge>}
+              {acc.created_at && (
+                <span title={fmtTime(acc.created_at)}>
+                  注册于 {acc.created_at.slice(0, 10)}（{Math.max(0, Math.floor((Date.now() - Date.parse(acc.created_at)) / 86_400_000))} 天）
+                </span>
+              )}
               {acc.proxy && <Badge>代理</Badge>}
               {inScope && <Badge tone="info">当前范围</Badge>}
             </div>
@@ -237,6 +242,12 @@ export function AccountDetail({ accountId }: { accountId: string }) {
               { k: '备注名', v: acc.name },
               { k: '租户名', v: acc.tenancy_name || '—' },
               { k: '登录邮箱', v: acc.user_email || '—' },
+              {
+                k: '注册时间',
+                v: acc.created_at
+                  ? `${fmtTime(acc.created_at)}（已注册 ${Math.max(0, Math.floor((Date.now() - Date.parse(acc.created_at)) / 86_400_000))} 天）`
+                  : '—',
+              },
               { k: '账号类型', v: acc.account_type === 'FREE' ? <Badge tone="good">永久免费</Badge> : acc.account_type === 'PAID' ? <Badge tone="info">试用 / 按量付费</Badge> : '未知' },
               { k: '主区域', v: acc.home_region || acc.region },
               { k: '已订阅区域', v: (acc.subscribed_regions?.length ? acc.subscribed_regions : [acc.region]).join('、') },

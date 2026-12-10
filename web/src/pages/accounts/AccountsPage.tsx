@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Activity, ExternalLink, FolderTree, Pencil, Plus, RefreshCw, Rocket, Server, Shield, Trash2, Users } from 'lucide-react'
 import { AccountSummary, api, FreeTierAudit, HealthReport } from '../../api'
 import { useApp } from '../../app/store'
-import { fmtAgo, STATE_LABEL, stateTone } from '../../lib/format'
+import { fmtAgo, fmtTime, STATE_LABEL, stateTone } from '../../lib/format'
 import { errMsg, useNow } from '../../lib/hooks'
 import { href, navigate, Route, setQuery } from '../../lib/router'
 import { Badge, BulkBar, Copyable, EmptyState, FilterGroup, FilterPanel, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
@@ -21,6 +21,19 @@ interface Row {
 }
 
 const armFree = (a?: FreeTierAudit | null) => (a ? Math.max(0, a.arm_ocpus_limit - a.arm_ocpus_used) : null)
+
+function accountAge(iso?: string | null): string {
+  if (!iso) return ''
+  const ms = Date.now() - Date.parse(iso)
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  const days = Math.floor(ms / 86_400_000)
+  if (days >= 365) {
+    const y = Math.floor(days / 365)
+    const m = Math.floor((days % 365) / 30)
+    return m > 0 ? `${y}年${m}月` : `${y}年`
+  }
+  return `${days}天`
+}
 
 export function AccountsPage({ route }: { route: Route }) {
   const app = useApp()
@@ -254,6 +267,21 @@ export function AccountsPage({ route }: { route: Route }) {
             <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface-3">
               <div className={`h-full ${pct >= 0.9 ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${pct * 100}%` }} />
             </div>
+          </div>
+        )
+      },
+    },
+    {
+      id: 'created',
+      header: '注册时间',
+      sortValue: (r) => r.account.created_at ?? '',
+      cell: ({ account: a }) => {
+        if (!a.created_at) return <span className="text-ink-3">—</span>
+        const age = accountAge(a.created_at)
+        return (
+          <div className="whitespace-nowrap" title={fmtTime(a.created_at)}>
+            <span className="block text-[12px] text-ink-2">{a.created_at.slice(0, 10)}</span>
+            {age && <span className="text-[11px] text-ink-3">{age}</span>}
           </div>
         )
       },

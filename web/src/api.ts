@@ -16,6 +16,7 @@ export interface AccountSummary {
   account_type?: 'FREE' | 'PAID' | 'UNKNOWN' | null
   note?: string | null
   group?: string | null
+  created_at?: string | null
 }
 
 export interface RegionSubscription {

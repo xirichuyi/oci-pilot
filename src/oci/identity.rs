@@ -36,32 +36,42 @@ pub struct FreeTierAudit {
 pub struct AccountIdentity {
     pub tenancy_name: Option<String>,
     pub user_email: Option<String>,
+    pub created_at: Option<String>,
 }
 
-/// Automatically query OCI Identity API for Tenancy Name and User Email/Name.
+/// Automatically query OCI Identity API for Tenancy Name, User Email/Name, and Tenancy/User Registration Time.
 pub async fn fetch_account_identity(client: &OciClient) -> AccountIdentity {
     let host = client.identity_host();
-    let tenancy_name = client
+    let tenancy_val = client
         .get(&host, &format!("/20160918/tenancies/{}", client.account.tenancy))
         .await
-        .ok()
+        .ok();
+    let tenancy_name = tenancy_val
+        .as_ref()
         .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from));
+    let tenancy_created = tenancy_val
+        .as_ref()
+        .and_then(|v| v.get("timeCreated").and_then(Value::as_str).map(String::from));
 
-    let user_email = client
+    let user_val = client
         .get(&host, &format!("/20160918/users/{}", client.account.user))
         .await
-        .ok()
-        .and_then(|v| {
-            v.get("email")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| v.get("name").and_then(Value::as_str))
-                .map(String::from)
-        });
+        .ok();
+    let user_email = user_val.as_ref().and_then(|v| {
+        v.get("email")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| v.get("name").and_then(Value::as_str))
+            .map(String::from)
+    });
+    let user_created = user_val
+        .as_ref()
+        .and_then(|v| v.get("timeCreated").and_then(Value::as_str).map(String::from));
 
     AccountIdentity {
         tenancy_name,
         user_email,
+        created_at: tenancy_created.or(user_created),
     }
 }
 

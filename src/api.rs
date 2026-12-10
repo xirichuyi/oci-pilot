@@ -192,7 +192,7 @@ async fn list_accounts(State(state): State<AppState>) -> ApiResult<Vec<AccountSu
         let cfg = state.config.read().await;
         cfg.accounts
             .iter()
-            .filter(|a| a.tenancy_name.is_none() || a.user_email.is_none() || a.subscribed_regions.is_empty())
+            .filter(|a| a.tenancy_name.is_none() || a.user_email.is_none() || a.subscribed_regions.is_empty() || a.created_at.is_none())
             .cloned()
             .collect()
     };
@@ -239,6 +239,9 @@ fn apply_enrich(acc: &mut AccountConfig, e: Enrich) {
     }
     if e.ident.user_email.is_some() {
         acc.user_email = e.ident.user_email;
+    }
+    if e.ident.created_at.is_some() {
+        acc.created_at = e.ident.created_at;
     }
     if !e.regions.is_empty() {
         acc.home_region = e.regions.iter().find(|r| r.is_home).map(|r| r.region.clone());

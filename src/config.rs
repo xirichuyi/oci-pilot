@@ -37,6 +37,9 @@ pub struct AccountConfig {
     /// Free-form group label ("家庭", "客户A"…) used to scope the console to a set of accounts.
     #[serde(default)]
     pub group: Option<String>,
+    /// ISO-8601 timestamp when the OCI tenancy (or root user) was created.
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 impl AccountConfig {
@@ -78,6 +81,7 @@ impl AccountConfig {
             account_type: self.account_type.clone(),
             note: self.note.clone(),
             group: self.group.clone(),
+            created_at: self.created_at.clone(),
         }
     }
 }
@@ -101,6 +105,7 @@ pub struct AccountSummary {
     pub account_type: Option<String>,
     pub note: Option<String>,
     pub group: Option<String>,
+    pub created_at: Option<String>,
 }
 
 /// Hide proxy credentials: socks5://user:pass@host:1080 -> socks5://user:***@host:1080
@@ -531,5 +536,6 @@ pub fn parse_oci_ini(
         account_type: None,
         note: None,
         group: None,
+        created_at: None,
     })
 }
