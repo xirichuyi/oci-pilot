@@ -301,20 +301,27 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
         let _ = client
             .post(
                 &host,
-                &format!("/20160918/vcns/{}/actions/addIpv6VcnCidr", vcn_id),
+                &format!("/20160918/vcns/{}/actions/addIpv6Cidr", vcn_id),
                 Some(&json!({ "isOracleGuaAllocationEnabled": true })),
             )
             .await?;
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        vcn = client
-            .get(&host, &format!("/20160918/vcns/{}", vcn_id))
-            .await?;
-        vcn_v6 = vcn
-            .get("ipv6CidrBlocks")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
-            .map(String::from);
+        for _ in 0..8 {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            vcn = client
+                .get(&host, &format!("/20160918/vcns/{}", vcn_id))
+                .await?;
+            vcn_v6 = vcn
+                .get("ipv6CidrBlocks")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .map(String::from);
+            if vcn_v6.is_some()
+                && vcn.get("lifecycleState").and_then(Value::as_str) == Some("AVAILABLE")
+            {
+                break;
+            }
+        }
     }
 
     let vcn_cidr = vcn_v6.context("Failed to obtain IPv6 CIDR on VCN")?;
@@ -326,16 +333,24 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
         .map(|a| !a.is_empty())
         .unwrap_or(false);
     if !sub_has_v6 {
-        // Convert /56 like "2603:c020:4001:aa00::/56" -> "2603:c020:4001:aa00::/64"
         let sub_cidr = vcn_cidr.replace("/56", "/64");
-        let _ = client
-            .put(
+        let add_sub = client
+            .post(
                 &host,
-                &format!("/20160918/subnets/{}", subnet_id),
-                &json!({ "ipv6CidrBlock": sub_cidr }),
+                &format!("/20160918/subnets/{}/actions/addIpv6Cidr", subnet_id),
+                Some(&json!({ "ipv6CidrBlock": sub_cidr })),
             )
-            .await?;
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            .await;
+        if add_sub.is_err() {
+            let _ = client
+                .put(
+                    &host,
+                    &format!("/20160918/subnets/{}", subnet_id),
+                    &json!({ "ipv6CidrBlock": sub_cidr }),
+                )
+                .await?;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
 
     // 4. Add ::/0 -> IGW route rule if missing

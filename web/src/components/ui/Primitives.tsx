@@ -98,9 +98,9 @@ export function ToastStack({
             boxShadow: 'var(--srf-tip-shadow)',
           }}
         >
-          <div className="space-y-2">
+          <div className="min-w-0 flex-1 space-y-2">
             <div
-              className="font-medium leading-snug"
+              className="break-all font-medium leading-snug"
               style={{ color: t.isErr ? 'var(--srf-bad)' : 'var(--srf-ink)' }}
             >
               {t.msg}
