@@ -62,6 +62,30 @@ impl AccountConfig {
             .unwrap_or(&self.tenancy)
     }
 
+    pub fn effective_account_type(&self) -> Option<String> {
+        let raw = self.account_type.as_deref()?;
+        if raw == "PAID" || raw == "TRIAL" {
+            if let Some(days) = self.age_days() {
+                return Some(if days < 30 { "TRIAL".into() } else { "PAYG".into() });
+            }
+        }
+        Some(raw.to_string())
+    }
+
+    pub fn age_days(&self) -> Option<i64> {
+        let iso = self.created_at.as_deref()?;
+        let dt = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
+        Some((chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_days().max(0))
+    }
+
+    pub fn trial_days_left(&self) -> Option<i64> {
+        if self.effective_account_type().as_deref() != Some("TRIAL") {
+            return None;
+        }
+        let days = self.age_days()?;
+        Some((30 - days).max(0))
+    }
+
     pub fn redacted(&self) -> AccountSummary {
         AccountSummary {
             id: self.id.clone(),
@@ -78,10 +102,11 @@ impl AccountConfig {
             proxy: self.proxy.as_deref().map(redact_proxy),
             subscribed_regions: self.regions(),
             home_region: self.home_region.clone(),
-            account_type: self.account_type.clone(),
+            account_type: self.effective_account_type(),
             note: self.note.clone(),
             group: self.group.clone(),
             created_at: self.created_at.clone(),
+            trial_days_left: self.trial_days_left(),
         }
     }
 }
@@ -106,6 +131,7 @@ pub struct AccountSummary {
     pub note: Option<String>,
     pub group: Option<String>,
     pub created_at: Option<String>,
+    pub trial_days_left: Option<i64>,
 }
 
 /// Hide proxy credentials: socks5://user:pass@host:1080 -> socks5://user:***@host:1080

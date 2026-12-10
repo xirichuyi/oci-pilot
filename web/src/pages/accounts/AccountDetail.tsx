@@ -29,7 +29,9 @@ export function AccountDetail({ accountId }: { accountId: string }) {
   useCrumb(acc ? acc.tenancy_name || acc.name : null)
 
   const audit = useAsync(() => api.audit(accountId), [accountId])
+  const usage = useAsync(() => api.accountUsage(accountId), [accountId])
   const keys = useAsync<ApiKeyInfo[] | null>(() => (tab === 'keys' ? api.listApiKeys(accountId) : Promise.resolve(null)), [accountId, tab === 'keys'])
+  const history = useAsync(() => (tab === 'health' ? api.healthHistory(accountId) : Promise.resolve(null)), [accountId, tab === 'health'])
   const health: HealthReport | undefined = app.health[accountId]
 
   if (!acc) {
@@ -114,7 +116,12 @@ export function AccountDetail({ accountId }: { accountId: string }) {
               <span>{acc.region}</span>
               {acc.user_email && <span>{acc.user_email}</span>}
               {acc.account_type === 'FREE' && <Badge tone="good">永久免费</Badge>}
-              {acc.account_type === 'PAID' && <Badge tone="info">试用/付费</Badge>}
+              {acc.account_type === 'TRIAL' && (
+                <Badge tone={acc.trial_days_left != null && acc.trial_days_left <= 3 ? 'bad' : 'info'}>
+                  30 天试用{acc.trial_days_left != null ? `（剩 ${acc.trial_days_left} 天）` : ''}
+                </Badge>
+              )}
+              {(acc.account_type === 'PAYG' || acc.account_type === 'PAID') && <Badge tone="info">PAYG 付费</Badge>}
               {acc.created_at && (
                 <span title={fmtTime(acc.created_at)}>
                   注册于 {acc.created_at.slice(0, 10)}（{Math.max(0, Math.floor((Date.now() - Date.parse(acc.created_at)) / 86_400_000))} 天）
@@ -220,6 +227,42 @@ export function AccountDetail({ accountId }: { accountId: string }) {
               to={() => setGrab(true)}
             />
           </div>
+          <div className="mt-4">
+            <Section
+              title={`本月费用（${usage.data?.month ?? '当月'}）`}
+              actions={
+                <button className="btn btn-sm btn-ghost" onClick={() => usage.reload()} disabled={usage.loading}>
+                  <RefreshCw className={usage.loading ? 'animate-spin' : ''} /> 刷新费用
+                </button>
+              }
+            >
+              {usage.loading && !usage.data ? (
+                <div className="h-12 animate-pulse rounded bg-surface-3" />
+              ) : usage.error ? (
+                <p className="text-[12px] text-ink-3">无法获取 Usage API 账单（部分账号需开启 Usage 权限）：{usage.error}</p>
+              ) : usage.data ? (
+                <div className="space-y-2">
+                  <div className="flex items-baseline gap-2">
+                    <span className={`text-[24px] font-semibold tabular-nums ${usage.data.total_cost > 0 ? 'text-warn' : 'text-good'}`}>
+                      {usage.data.total_cost.toFixed(2)} {usage.data.currency}
+                    </span>
+                    <span className="text-[12px] text-ink-3">
+                      {usage.data.total_cost === 0 ? '本月暂无计费项' : `共 ${usage.data.items.length} 项服务`}
+                    </span>
+                  </div>
+                  {usage.data.items.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {usage.data.items.map((it) => (
+                        <Badge key={it.service} tone="neutral">
+                          {it.service}: {it.cost.toFixed(2)} {it.currency}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </Section>
+          </div>
           <div className="mt-3 flex justify-end">
             <button className="btn btn-sm btn-ghost" onClick={() => audit.reload()} disabled={audit.loading}>
               <RefreshCw className={audit.loading ? 'animate-spin' : ''} /> 刷新额度
@@ -248,7 +291,21 @@ export function AccountDetail({ accountId }: { accountId: string }) {
                   ? `${fmtTime(acc.created_at)}（已注册 ${Math.max(0, Math.floor((Date.now() - Date.parse(acc.created_at)) / 86_400_000))} 天）`
                   : '—',
               },
-              { k: '账号类型', v: acc.account_type === 'FREE' ? <Badge tone="good">永久免费</Badge> : acc.account_type === 'PAID' ? <Badge tone="info">试用 / 按量付费</Badge> : '未知' },
+              {
+                k: '账号类型',
+                v:
+                  acc.account_type === 'FREE' ? (
+                    <Badge tone="good">永久免费</Badge>
+                  ) : acc.account_type === 'TRIAL' ? (
+                    <Badge tone={acc.trial_days_left != null && acc.trial_days_left <= 3 ? 'bad' : 'info'}>
+                      30 天试用{acc.trial_days_left != null ? `（剩 ${acc.trial_days_left} 天）` : ''}
+                    </Badge>
+                  ) : acc.account_type === 'PAYG' || acc.account_type === 'PAID' ? (
+                    <Badge tone="info">PAYG 按量付费</Badge>
+                  ) : (
+                    '未知'
+                  ),
+              },
               { k: '主区域', v: acc.home_region || acc.region },
               { k: '已订阅区域', v: (acc.subscribed_regions?.length ? acc.subscribed_regions : [acc.region]).join('、') },
               { k: '出口代理', v: acc.proxy ? <span className="mono">{acc.proxy}</span> : '直连' },
@@ -326,28 +383,76 @@ export function AccountDetail({ accountId }: { accountId: string }) {
       )}
 
       {tab === 'health' && (
-        <Section
-          title="API 连通性"
-          actions={
-            <button className="btn btn-sm btn-primary" onClick={probe} disabled={probing}>
-              <Activity className={probing ? 'animate-pulse' : ''} /> {probing ? '检测中…' : '立即探活'}
-            </button>
-          }
-        >
-          {health ? (
-            <KV
-              items={[
-                { k: '状态', v: <StateBadge state={health.status} /> },
-                { k: 'HTTP 状态码', v: health.http_status },
-                { k: '响应延迟', v: `${health.latency_ms} ms` },
-                { k: '说明', v: health.message },
-                { k: '可用域', v: health.availability_domains.length ? health.availability_domains.map(shortAd).join('、') : '—' },
-              ]}
-            />
-          ) : (
-            <p className="py-6 text-center text-ink-3">还没有检测结果，点击右上角「立即探活」。</p>
-          )}
-        </Section>
+        <div className="space-y-4">
+          <Section
+            title="API 连通性"
+            actions={
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={async () => {
+                  await probe()
+                  history.reload(true)
+                }}
+                disabled={probing}
+              >
+                <Activity className={probing ? 'animate-pulse' : ''} /> {probing ? '检测中…' : '立即探活'}
+              </button>
+            }
+          >
+            {health ? (
+              <KV
+                items={[
+                  { k: '状态', v: <StateBadge state={health.status} /> },
+                  { k: 'HTTP 状态码', v: health.http_status },
+                  { k: '响应延迟', v: `${health.latency_ms} ms` },
+                  { k: '说明', v: health.message },
+                  { k: '可用域', v: health.availability_domains.length ? health.availability_domains.map(shortAd).join('、') : '—' },
+                ]}
+              />
+            ) : (
+              <p className="py-6 text-center text-ink-3">还没有检测结果，点击右上角「立即探活」。</p>
+            )}
+          </Section>
+
+          <Section
+            title="巡检历史（最近 30 次）"
+            actions={
+              history.data && history.data.consecutive_failures > 0 ? (
+                <Badge tone="bad" dot>连续失败 {history.data.consecutive_failures} 次</Badge>
+              ) : history.data?.last_ok_at ? (
+                <span className="text-[12px] text-ink-3">最近正常：{fmtTime(history.data.last_ok_at)}</span>
+              ) : null
+            }
+            pad={false}
+          >
+            {history.data && history.data.records.length > 0 ? (
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>状态</th>
+                    <th className="text-right">HTTP</th>
+                    <th className="text-right">延迟</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...history.data.records].reverse().map((rec, i) => (
+                    <tr key={`${rec.at}-${i}`}>
+                      <td className="whitespace-nowrap text-[12px] text-ink-2">{fmtTime(rec.at)}</td>
+                      <td><StateBadge state={rec.status} /></td>
+                      <td className="text-right mono text-[12px] text-ink-2">{rec.http_status || '—'}</td>
+                      <td className="text-right mono text-[12px] text-ink-2">{rec.latency_ms}ms</td>
+                      <td className="max-w-[260px] truncate text-[12px] text-ink-3" title={rec.message}>{rec.message || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="px-4 py-6 text-center text-[13px] text-ink-3">暂无巡检历史记录。</p>
+            )}
+          </Section>
+        </div>
       )}
 
       <EditAccountDrawer account={editing ? acc : null} onClose={() => setEditing(false)} />

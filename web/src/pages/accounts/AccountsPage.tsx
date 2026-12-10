@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Activity, ExternalLink, FolderTree, Pencil, Plus, RefreshCw, Rocket, Server, Shield, Trash2, Users } from 'lucide-react'
+import { Activity, Download, ExternalLink, FolderTree, Globe, Pencil, Plus, RefreshCw, Rocket, Server, Shield, Trash2, Users } from 'lucide-react'
 import { AccountSummary, api, FreeTierAudit, HealthReport } from '../../api'
 import { useApp } from '../../app/store'
 import { fmtAgo, fmtTime, STATE_LABEL, stateTone } from '../../lib/format'
-import { errMsg, useNow } from '../../lib/hooks'
+import { downloadFile, errMsg, useNow } from '../../lib/hooks'
 import { href, navigate, Route, setQuery } from '../../lib/router'
 import { Badge, BulkBar, Copyable, EmptyState, FilterGroup, FilterPanel, PageHeader, SearchInput, StateBadge } from '../../ui/bits'
 import { Column, DataTable } from '../../ui/DataTable'
@@ -51,6 +51,8 @@ export function AccountsPage({ route }: { route: Route }) {
   const [openPorts, setOpenPorts] = useState<string[] | null>(null)
   const [groupModal, setGroupModal] = useState<string[] | null>(null)
   const [groupInput, setGroupInput] = useState('')
+  const [proxyModal, setProxyModal] = useState<string[] | null>(null)
+  const [proxyInput, setProxyInput] = useState('')
   const [remove, setRemove] = useState<AccountSummary | null>(null)
   const [edit, setEdit] = useState<AccountSummary | null>(null)
   const [busy, setBusy] = useState(false)
@@ -137,6 +139,69 @@ export function AccountsPage({ route }: { route: Route }) {
     }
   }
 
+  const doBatchProxy = async () => {
+    if (!proxyModal) return
+    setBusy(true)
+    try {
+      const proxies = proxyInput
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const res = await api.batchSetProxy(proxyModal, proxies)
+      toast(
+        proxies.length === 0
+          ? `已清除 ${res.updated} 个账号的代理设置`
+          : `已为 ${res.updated} 个账号分配代理（池大小 ${res.pool_size}）`,
+      )
+      setProxyModal(null)
+      setProxyInput('')
+      setSelected([])
+      app.reloadAccounts()
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doBatchSync = async (ids: string[]) => {
+    setBusy(true)
+    try {
+      const res = await api.batchSyncAccounts(ids)
+      toast(`批量同步完成：${res.synced} 成功${res.failed ? `，${res.failed} 失败` : ''}`, { isErr: res.failed > 0 })
+      setSelected([])
+      app.reloadAccounts()
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const exportCsv = () => {
+    const list = selected.length ? filtered.filter((r) => selected.includes(r.account.id)) : filtered
+    const head = ['tenancy_name', 'email', 'region', 'group', 'account_type', 'trial_days_left', 'created_at', 'proxy', 'status', 'instances', 'boot_gb']
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const lines = list.map(({ account: a, health: h, audit: au }) =>
+      [
+        a.tenancy_name || a.name,
+        a.user_email || '',
+        a.home_region || a.region,
+        a.group || '',
+        a.account_type || '',
+        a.trial_days_left ?? '',
+        a.created_at || '',
+        a.proxy || '',
+        h?.status || '',
+        au ? `${au.running_instances}/${au.total_instances}` : '',
+        au?.boot_volume_gb_used ?? '',
+      ]
+        .map(esc)
+        .join(','),
+    )
+    downloadFile(`oci-accounts-${new Date().toISOString().slice(0, 10)}.csv`, '\ufeff' + [head.join(','), ...lines].join('\n'), 'text/csv')
+  }
+
   const doRemove = async () => {
     if (!remove) return
     setBusy(true)
@@ -191,8 +256,18 @@ export function AccountsPage({ route }: { route: Route }) {
       header: '类型',
       sortValue: (r) => r.account.account_type ?? 'Z',
       cell: ({ account: a }) => (
-        <span className="flex items-center gap-1">
-          {a.account_type === 'FREE' ? <Badge tone="good">免费</Badge> : a.account_type === 'PAID' ? <Badge tone="info">付费</Badge> : <Badge>未知</Badge>}
+        <span className="flex items-center gap-1 whitespace-nowrap">
+          {a.account_type === 'FREE' ? (
+            <Badge tone="good">免费</Badge>
+          ) : a.account_type === 'TRIAL' ? (
+            <Badge tone={a.trial_days_left != null && a.trial_days_left <= 3 ? 'bad' : a.trial_days_left != null && a.trial_days_left <= 7 ? 'warn' : 'info'}>
+              试用{a.trial_days_left != null ? ` ${a.trial_days_left}天` : ''}
+            </Badge>
+          ) : a.account_type === 'PAYG' || a.account_type === 'PAID' ? (
+            <Badge tone="info">PAYG</Badge>
+          ) : (
+            <Badge>未知</Badge>
+          )}
           {a.proxy && <Badge>代理</Badge>}
         </span>
       ),
@@ -371,7 +446,8 @@ export function AccountsPage({ route }: { route: Route }) {
               onChange={setTypes}
               options={[
                 { id: 'FREE', label: '永久免费', count: rows.filter((r) => r.account.account_type === 'FREE').length },
-                { id: 'PAID', label: '试用/付费', count: rows.filter((r) => r.account.account_type === 'PAID').length },
+                { id: 'TRIAL', label: '30天试用', count: rows.filter((r) => r.account.account_type === 'TRIAL').length },
+                { id: 'PAYG', label: 'PAYG 付费', count: rows.filter((r) => r.account.account_type === 'PAYG' || r.account.account_type === 'PAID').length },
                 { id: 'UNKNOWN', label: '未知', count: rows.filter((r) => !r.account.account_type || r.account.account_type === 'UNKNOWN').length },
               ].filter((o) => o.count > 0)}
             />
@@ -403,7 +479,10 @@ export function AccountsPage({ route }: { route: Route }) {
               defaultSort={{ id: 'name', dir: 1 }}
               toolbar={
                 <>
-                  <SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="租户、邮箱、区域、指纹…" width={240} />
+                  <SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="租户、邮箱、区域、指纹…" width={220} />
+                  <button className="btn btn-sm" onClick={exportCsv} disabled={filtered.length === 0}>
+                    <Download /> 导出 CSV
+                  </button>
                   <BulkBar count={selected.length} onClear={() => setSelected([])}>
                     <button
                       className="btn btn-sm"
@@ -413,6 +492,18 @@ export function AccountsPage({ route }: { route: Route }) {
                       }}
                     >
                       <FolderTree /> 设分组
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setProxyInput('')
+                        setProxyModal(selected)
+                      }}
+                    >
+                      <Globe /> 设代理
+                    </button>
+                    <button className="btn btn-sm" disabled={busy} onClick={() => doBatchSync(selected)}>
+                      <RefreshCw /> 同步
                     </button>
                     <button className="btn btn-sm" onClick={() => setGrabIds(selected)}>
                       <Rocket /> 抢机
@@ -469,6 +560,25 @@ export function AccountsPage({ route }: { route: Route }) {
             </div>
           )}
         </div>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(proxyModal)}
+        title="批量设置出口代理"
+        description={proxyModal && `已选 ${proxyModal.length} 个账号。填 1 行统一使用，填多行按顺序轮询分配，留空清除代理。`}
+        confirmLabel="保存代理"
+        busy={busy}
+        onClose={() => setProxyModal(null)}
+        onConfirm={doBatchProxy}
+      >
+        <textarea
+          rows={4}
+          autoFocus
+          value={proxyInput}
+          onChange={(e) => setProxyInput(e.target.value)}
+          placeholder={'socks5://user:pass@host1:1080\nhttp://host2:8080'}
+          className="textarea mono"
+        />
       </ConfirmDialog>
 
       <ConfirmDialog

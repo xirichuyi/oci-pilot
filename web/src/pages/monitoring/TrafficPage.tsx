@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Gauge, RefreshCw, Save } from 'lucide-react'
+import { api } from '../../api'
 import { api2, EgressGuard, fmtBytes } from '../../api2'
 import { useApp } from '../../app/store'
 import { errMsg, useAsync } from '../../lib/hooks'
@@ -16,6 +17,7 @@ export function TrafficPage() {
   const app = useApp()
   const toast = useToast()
   const fe = useAsync(() => api2.fleetEgress(), [])
+  const fu = useAsync(() => api.fleetUsage(), [])
   const g = useAsync(() => api2.getEgressGuard(), [])
   const [guard, setGuard] = useState<EgressGuard | null>(null)
   const [accFilter, setAccFilter] = useState('ALL')
@@ -169,6 +171,52 @@ export function TrafficPage() {
           )}
         </Section>
       </div>
+
+      {fu.data && fu.data.length > 0 && (() => {
+        const scopedUsage = fu.data.filter((u) => app.scopedIds.includes(u.account_id) && (accFilter === 'ALL' || u.account_id === accFilter))
+        if (!scopedUsage.length) return null
+        const totalCost = scopedUsage.reduce((s, u) => s + (u.error ? 0 : u.total_cost), 0)
+        return (
+          <Section
+            title={`本月账单费用（合计 ${totalCost.toFixed(2)} ${scopedUsage[0]?.currency || 'USD'}）`}
+            actions={
+              <button className="btn btn-sm" onClick={() => fu.reload()} disabled={fu.loading}>
+                <RefreshCw className={fu.loading ? 'animate-spin' : ''} /> 刷新费用
+              </button>
+            }
+            pad={false}
+          >
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>账号</th>
+                  <th>服务明细</th>
+                  <th className="text-right">本月费用</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scopedUsage.map((u) => (
+                  <tr key={u.account_id}>
+                    <td className="font-medium">{u.account_name}</td>
+                    <td className="text-[12px] text-ink-3">
+                      {u.error ? (
+                        <span className="text-bad">{u.error.slice(0, 80)}</span>
+                      ) : u.items.length > 0 ? (
+                        u.items.map((it) => `${it.service} ${it.cost.toFixed(2)}`).join(' · ')
+                      ) : (
+                        '无计费项'
+                      )}
+                    </td>
+                    <td className={`text-right font-medium tabular-nums ${u.total_cost > 0 ? 'text-warn' : 'text-good'}`}>
+                      {u.error ? '—' : `${u.total_cost.toFixed(2)} ${u.currency}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Section>
+        )
+      })()}
     </>
   )
 }

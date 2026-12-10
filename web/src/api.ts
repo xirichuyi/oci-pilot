@@ -13,10 +13,53 @@ export interface AccountSummary {
   proxy?: string | null
   subscribed_regions: string[]
   home_region?: string | null
-  account_type?: 'FREE' | 'PAID' | 'UNKNOWN' | null
+  account_type?: 'FREE' | 'TRIAL' | 'PAYG' | 'PAID' | 'UNKNOWN' | null
   note?: string | null
   group?: string | null
   created_at?: string | null
+  trial_days_left?: number | null
+}
+
+export interface HealthRecord {
+  at: string
+  status: string
+  http_status: number
+  latency_ms: number
+  message: string
+}
+
+export interface AccountHealthHistory {
+  consecutive_failures: number
+  last_ok_at?: string | null
+  first_fail_at?: string | null
+  records: HealthRecord[]
+}
+
+export interface ServiceCost {
+  service: string
+  cost: number
+  currency: string
+}
+
+export interface UsageSummary {
+  month: string
+  total_cost: number
+  currency: string
+  items: ServiceCost[]
+}
+
+export interface FleetUsageItem extends UsageSummary {
+  account_id: string
+  account_name: string
+  account_type?: string | null
+  error?: string | null
+}
+
+export interface CacheStats {
+  entries: number
+  hits: number
+  misses: number
+  disk_path: string
 }
 
 export interface RegionSubscription {
@@ -239,6 +282,8 @@ export interface GrabPayload {
   region?: string
   availability_domains?: string[]
   fallback?: GrabSpec[]
+  post_open_ports?: boolean
+  post_enable_ipv6?: boolean
 }
 
 export interface NotifyConfig {
@@ -367,7 +412,12 @@ export const api = {
 
   healthAll: () => req<HealthReport[]>('/health'),
   healthOne: (id: string) => req<HealthReport>(`/accounts/${id}/health`),
+  healthHistory: (id: string) => req<AccountHealthHistory>(`/accounts/${id}/health-history`),
   audit: (id: string) => req<FreeTierAudit>(`/accounts/${id}/audit`),
+  accountUsage: (id: string) => req<UsageSummary>(`/accounts/${id}/usage`),
+  fleetUsage: () => req<FleetUsageItem[]>('/fleet/usage'),
+  cacheStats: () => req<CacheStats>('/cache/stats'),
+  cacheClear: () => req<{ ok: boolean }>('/cache/clear', post()),
 
   // governance
   limits: (id: string, region?: string, service?: string) =>
@@ -478,6 +528,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ account_ids, group }),
     }),
+  batchSetProxy: (account_ids: string[], proxies: string[]) =>
+    req<{ updated: number; pool_size: number }>('/accounts/batch-proxy', post({ account_ids, proxies })),
+  batchSyncAccounts: (account_ids: string[]) =>
+    req<{ synced: number; failed: number }>('/accounts/batch-sync', post({ account_ids })),
   fleetBatchGrab: (payload: GrabPayload & { account_ids: string[] }) =>
     req<{ started: GrabJobView[]; failed: { account: string; error: string }[] }>('/fleet/grab', post(payload)),
   fleetBatchOpenPorts: (account_ids: string[]) =>

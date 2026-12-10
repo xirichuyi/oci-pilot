@@ -26,7 +26,7 @@ export function CreateGrabDrawer({
   onClose: () => void
   onCreated?: () => void
 }) {
-  const { accounts, fleet, health, scope } = useApp()
+  const { accounts, fleet, health, scope, scopedIds } = useApp()
   const toast = useToast()
   const [ids, setIds] = useState<string[]>([])
   const [q, setQ] = useState('')
@@ -41,6 +41,8 @@ export function CreateGrabDrawer({
   const [region, setRegion] = useState('')
   const [ads, setAds] = useState<string[]>([])
   const [fallback, setFallback] = useState<GrabSpec[]>([])
+  const [postOpenPorts, setPostOpenPorts] = useState(false)
+  const [postEnableIpv6, setPostEnableIpv6] = useState(false)
   const [os, setOs] = useState('Canonical Ubuntu')
   const [ssh, setSsh] = useState('')
   const [cloudInit, setCloudInit] = useState('')
@@ -49,7 +51,7 @@ export function CreateGrabDrawer({
 
   useEffect(() => {
     if (!open) return
-    setIds(initialIds?.length ? initialIds : scope !== 'ALL' ? [scope] : [])
+    setIds(initialIds?.length ? initialIds : scope !== 'ALL' ? scopedIds : [])
     setQ('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -112,6 +114,8 @@ export function CreateGrabDrawer({
         region: region || undefined,
         availability_domains: ads,
         fallback,
+        post_open_ports: postOpenPorts,
+        post_enable_ipv6: postEnableIpv6,
       })
       toast(`已创建 ${res.started.length} 个抢机任务${res.failed.length ? `，${res.failed.length} 个失败：${res.failed.map((f) => f.account).join('、')}` : ''}`, {
         isErr: res.started.length === 0,
@@ -294,6 +298,20 @@ export function CreateGrabDrawer({
                 ))}
               </div>
             </Field>
+          </div>
+
+          <div className="mt-4 rounded-lg border border-line bg-surface-2 px-3.5 py-2.5">
+            <div className="mb-1.5 text-[12px] font-semibold text-ink-2">抢到后自动执行（一条龙）</div>
+            <div className="flex flex-wrap gap-4 text-[13px]">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input type="checkbox" checked={postOpenPorts} onChange={(e) => setPostOpenPorts(e.target.checked)} />
+                自动放通安全列表全端口
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input type="checkbox" checked={postEnableIpv6} onChange={(e) => setPostEnableIpv6(e.target.checked)} />
+                自动开启 IPv6
+              </label>
+            </div>
           </div>
 
           <button type="button" className="mt-4 inline-flex items-center gap-1 text-[13px] font-medium text-ink-2 hover:text-ink" onClick={() => setAdvanced((v) => !v)}>

@@ -1,9 +1,11 @@
 mod api;
+mod cache;
 mod config;
 mod api_ext;
 mod automation;
 mod crypto;
 mod ddns;
+mod health_history;
 mod tgbot;
 mod tasks;
 mod grabber;
@@ -266,6 +268,8 @@ async fn main() -> Result<()> {
                         region: None,
                         availability_domains: vec![],
                         fallback: vec![],
+                        post_open_ports: false,
+                        post_enable_ipv6: false,
                     },
                 )
                 .await?;

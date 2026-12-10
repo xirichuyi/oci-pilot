@@ -33,6 +33,10 @@ pub struct AppState {
     pub manual_ops: Arc<Mutex<HashMap<String, Instant>>>,
     /// TOTP secret awaiting confirmation
     pub pending_totp: Arc<Mutex<Option<String>>>,
+    /// Tiered TTL response cache backed by data/cache.json
+    pub cache: crate::cache::ApiCache,
+    /// Per-account health probe history backed by data/health_history.json
+    pub health_history: crate::health_history::HealthHistoryStore,
 }
 
 pub(crate) struct ApiError(pub(crate) anyhow::Error);
@@ -75,12 +79,18 @@ pub fn build_router(state: AppState) -> Router {
         // Fleet
         .route("/fleet/overview", get(fleet_overview))
         .route("/fleet/instances", get(fleet_instances))
+        .route("/fleet/usage", get(fleet_usage))
         .route("/fleet/grab", post(fleet_batch_grab))
         .route("/fleet/open-all-ports", post(fleet_batch_open_ports))
+        // Cache
+        .route("/cache/stats", get(cache_stats))
+        .route("/cache/clear", post(cache_clear))
         // Accounts
         .route("/accounts", get(list_accounts).post(add_account))
         .route("/accounts/batch", post(batch_add_accounts))
         .route("/accounts/batch-group", post(batch_set_group))
+        .route("/accounts/batch-proxy", post(batch_set_proxy))
+        .route("/accounts/batch-sync", post(batch_sync_accounts))
         .route("/accounts/{id}", delete(delete_account).patch(update_account))
         .route("/accounts/{id}/sync", post(sync_account))
         .route("/accounts/{id}/regions", get(account_regions))
@@ -88,7 +98,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/accounts/{id}/api-keys/{fp}", delete(delete_api_key))
         .route("/health", get(health_all))
         .route("/accounts/{id}/health", get(health_one))
+        .route("/accounts/{id}/health-history", get(account_health_history))
         .route("/accounts/{id}/audit", get(audit_account))
+        .route("/accounts/{id}/usage", get(account_usage))
         // Governance
         .route("/accounts/{id}/limits", get(account_limits))
         .route("/accounts/{id}/limits/usage", get(account_limit_usage))
@@ -144,6 +156,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/backup/export", post(backup_export))
         .route("/backup/import", post(backup_import))
         .merge(crate::api_ext::routes())
+        .layer(middleware::from_fn_with_state(state.clone(), crate::cache::cache_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
     let web_dist = PathBuf::from("web/dist");
@@ -386,13 +399,16 @@ fn key_error_report(acc: &AccountConfig, e: anyhow::Error) -> identity::HealthRe
 
 async fn health_all(State(state): State<AppState>) -> ApiResult<Vec<identity::HealthReport>> {
     let accounts = state.config.read().await.accounts.clone();
+    let hist = state.health_history.clone();
     let mut set = JoinSet::new();
     for (i, acc) in accounts.into_iter().enumerate() {
+        let hist = hist.clone();
         set.spawn(async move {
             let r = match OciClient::new(acc.clone()) {
                 Ok(c) => identity::health_check(&c).await,
                 Err(e) => key_error_report(&acc, e),
             };
+            hist.record(&r).await;
             (i, r)
         });
     }
@@ -406,7 +422,83 @@ async fn health_all(State(state): State<AppState>) -> ApiResult<Vec<identity::He
 
 async fn health_one(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<identity::HealthReport> {
     let client = get_client(&state, &id).await?;
-    Ok(Json(identity::health_check(&client).await))
+    let report = identity::health_check(&client).await;
+    state.health_history.record(&report).await;
+    Ok(Json(report))
+}
+
+async fn account_health_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<crate::health_history::AccountHealthHistory> {
+    Ok(Json(state.health_history.get(&id).await))
+}
+
+async fn account_usage(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<governance::UsageSummary> {
+    let client = get_client(&state, &id).await?;
+    Ok(Json(governance::fetch_monthly_usage(&client).await?))
+}
+
+async fn fleet_usage(State(state): State<AppState>) -> ApiResult<Vec<Value>> {
+    let accounts = state.config.read().await.accounts.clone();
+    let mut set = JoinSet::new();
+    for (idx, acc) in accounts.into_iter().enumerate() {
+        set.spawn(async move {
+            let item = match OciClient::new(acc.clone()) {
+                Ok(c) => match governance::fetch_monthly_usage(&c).await {
+                    Ok(u) => json!({
+                        "account_id": acc.id,
+                        "account_name": acc.label(),
+                        "account_type": acc.effective_account_type(),
+                        "month": u.month,
+                        "total_cost": u.total_cost,
+                        "currency": u.currency,
+                        "items": u.items,
+                        "error": Value::Null,
+                    }),
+                    Err(e) => json!({
+                        "account_id": acc.id,
+                        "account_name": acc.label(),
+                        "account_type": acc.effective_account_type(),
+                        "month": chrono::Utc::now().format("%Y-%m").to_string(),
+                        "total_cost": 0.0,
+                        "currency": "USD",
+                        "items": [],
+                        "error": format!("{:#}", e),
+                    }),
+                },
+                Err(e) => json!({
+                    "account_id": acc.id,
+                    "account_name": acc.label(),
+                    "account_type": acc.effective_account_type(),
+                    "month": chrono::Utc::now().format("%Y-%m").to_string(),
+                    "total_cost": 0.0,
+                    "currency": "USD",
+                    "items": [],
+                    "error": format!("{:#}", e),
+                }),
+            };
+            (idx, item)
+        });
+    }
+    let mut out = Vec::new();
+    while let Some(Ok(r)) = set.join_next().await {
+        out.push(r);
+    }
+    out.sort_by_key(|r| r.0);
+    Ok(Json(out.into_iter().map(|r| r.1).collect()))
+}
+
+async fn cache_stats(State(state): State<AppState>) -> ApiResult<crate::cache::CacheStats> {
+    Ok(Json(state.cache.stats().await))
+}
+
+async fn cache_clear(State(state): State<AppState>) -> ApiResult<Value> {
+    state.cache.clear().await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn audit_account(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<identity::FreeTierAudit> {
@@ -1402,6 +1494,75 @@ async fn batch_set_group(State(state): State<AppState>, Json(req): Json<BatchGro
 }
 
 #[derive(Deserialize)]
+struct BatchProxyReq {
+    account_ids: Vec<String>,
+    /// Empty list = clear proxy; 1 item = shared proxy; multiple items = round-robin pool.
+    proxies: Vec<String>,
+}
+
+async fn batch_set_proxy(State(state): State<AppState>, Json(req): Json<BatchProxyReq>) -> ApiResult<Value> {
+    let pool: Vec<String> = req
+        .proxies
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut cfg = state.config.write().await;
+    let mut updated = 0usize;
+    for acc in &mut cfg.accounts {
+        if req.account_ids.contains(&acc.id) {
+            acc.proxy = if pool.is_empty() {
+                None
+            } else {
+                Some(pool[updated % pool.len()].clone())
+            };
+            updated += 1;
+        }
+    }
+    save_config(&state.config_path, &cfg)?;
+    Ok(Json(json!({ "updated": updated, "pool_size": pool.len() })))
+}
+
+#[derive(Deserialize)]
+struct BatchSyncReq {
+    account_ids: Vec<String>,
+}
+
+async fn batch_sync_accounts(State(state): State<AppState>, Json(req): Json<BatchSyncReq>) -> ApiResult<Value> {
+    let targets: Vec<AccountConfig> = {
+        let cfg = state.config.read().await;
+        cfg.accounts
+            .iter()
+            .filter(|a| req.account_ids.contains(&a.id))
+            .cloned()
+            .collect()
+    };
+    let mut set = JoinSet::new();
+    for acc in targets {
+        set.spawn(async move { (acc.id.clone(), enrich(&acc).await) });
+    }
+    let mut synced = 0usize;
+    let mut failed = 0usize;
+    let mut updates = Vec::new();
+    while let Some(Ok(u)) = set.join_next().await {
+        updates.push(u);
+    }
+    {
+        let mut cfg = state.config.write().await;
+        for (id, e) in updates {
+            if let (Some(acc), Some(e)) = (cfg.accounts.iter_mut().find(|a| a.id == id), e) {
+                apply_enrich(acc, e);
+                synced += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        save_config(&state.config_path, &cfg)?;
+    }
+    Ok(Json(json!({ "synced": synced, "failed": failed })))
+}
+
+#[derive(Deserialize)]
 struct FleetBatchGrabReq {
     account_ids: Vec<String>,
     #[serde(flatten)]
@@ -1531,6 +1692,7 @@ async fn batch_add_accounts(State(state): State<AppState>, Json(req): Json<Batch
 
 pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     let config_path = crate::config::default_config_path();
+    let data_dir = config_path.parent().unwrap_or_else(|| std::path::Path::new("data")).to_path_buf();
     let cfg = load_config(&config_path)?;
     let state = AppState {
         config_path,
@@ -1539,6 +1701,8 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
         tasks: TaskManager::default(),
         manual_ops: Arc::new(Mutex::new(HashMap::new())),
         pending_totp: Arc::new(Mutex::new(None)),
+        cache: crate::cache::ApiCache::load(data_dir.join("cache.json")),
+        health_history: crate::health_history::HealthHistoryStore::load(data_dir.join("health_history.json")),
     };
     {
         let (accounts, notify_cfg) = {
@@ -1684,6 +1848,7 @@ fn spawn_monitor(state: AppState) {
     tokio::spawn(async move {
         let mut last_status: HashMap<String, String> = HashMap::new();
         let mut last_inst: HashMap<String, String> = HashMap::new();
+        let mut trial_alerted_day: HashMap<String, String> = HashMap::new();
         let mut elapsed_min: u64 = 0;
         let mut ticks: u64 = 0;
         loop {
@@ -1709,9 +1874,23 @@ fn spawn_monitor(state: AppState) {
             elapsed_min = 0;
 
             let mut alerts = Vec::new();
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             for acc in accounts {
+                // Once-per-day alert for Trial accounts expiring within 3 days
+                if let Some(left) = acc.trial_days_left() {
+                    if left <= 3 && trial_alerted_day.get(&acc.id).map(|s| s.as_str()) != Some(today.as_str()) {
+                        trial_alerted_day.insert(acc.id.clone(), today.clone());
+                        alerts.push(format!(
+                            "• ⏰ {} ({}) 30 天试用期剩余 {} 天，请及时清理非免费规格实例",
+                            acc.label(),
+                            acc.region,
+                            left
+                        ));
+                    }
+                }
                 let Ok(client) = OciClient::new(acc.clone()) else { continue };
                 let report = identity::health_check(&client).await;
+                state.health_history.record(&report).await;
                 let prev = last_status.insert(acc.id.clone(), report.status.clone());
                 if report.status != "ALIVE" {
                     if prev.as_deref() != Some(report.status.as_str()) {

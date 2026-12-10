@@ -265,3 +265,83 @@ pub async fn limit_total(client: &OciClient, service: &str, name: &str) -> Optio
     }
     Some(rows.iter().map(|v| v.get("value").and_then(Value::as_f64).unwrap_or(0.0)).sum())
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceCost {
+    pub service: String,
+    pub cost: f64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageSummary {
+    pub month: String,
+    pub total_cost: f64,
+    pub currency: String,
+    pub items: Vec<ServiceCost>,
+}
+
+/// Fetch current month's cost breakdown by service via OCI Usage API (`usageapi.{home_region}`).
+pub async fn fetch_monthly_usage(client: &OciClient) -> Result<UsageSummary> {
+    let now = chrono::Utc::now();
+    let month_start = now.format("%Y-%m-01T00:00:00Z").to_string();
+    let month_end = (now + chrono::Duration::days(1)).format("%Y-%m-%dT00:00:00Z").to_string();
+    let month = now.format("%Y-%m").to_string();
+
+    let home = client
+        .account
+        .home_region
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .unwrap_or(&client.region);
+    let host = format!("usageapi.{}.oci.oraclecloud.com", home);
+    let body = serde_json::json!({
+        "tenantId": client.account.tenancy,
+        "timeUsageStarted": month_start,
+        "timeUsageEnded": month_end,
+        "granularity": "MONTHLY",
+        "queryType": "COST",
+        "groupBy": ["service"],
+        "compartmentDepth": 1,
+    });
+    let val = client.post(&host, "/20200107/usage", Some(&body)).await?;
+    let mut by_svc: std::collections::HashMap<String, (f64, String)> = std::collections::HashMap::new();
+    let mut currency = "USD".to_string();
+    for it in val.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let cost = it.get("computedAmount").and_then(Value::as_f64).unwrap_or(0.0);
+        let cur = it
+            .get("currency")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("USD")
+            .to_string();
+        if !cur.is_empty() {
+            currency = cur.clone();
+        }
+        let svc = it
+            .get("service")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Other")
+            .to_string();
+        let entry = by_svc.entry(svc).or_insert((0.0, cur));
+        entry.0 += cost;
+    }
+    let mut items: Vec<ServiceCost> = by_svc
+        .into_iter()
+        .filter(|(_, (c, _))| *c > 0.0001)
+        .map(|(service, (cost, cur))| ServiceCost {
+            service,
+            cost: (cost * 100.0).round() / 100.0,
+            currency: cur,
+        })
+        .collect();
+    items.sort_by(|a, b| b.cost.partial_cmp(&a.cost).unwrap_or(std::cmp::Ordering::Equal));
+    let total_cost = (items.iter().map(|i| i.cost).sum::<f64>() * 100.0).round() / 100.0;
+    Ok(UsageSummary {
+        month,
+        total_cost,
+        currency,
+        items,
+    })
+}

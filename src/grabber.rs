@@ -61,6 +61,12 @@ pub struct GrabRequest {
     /// Smaller/alternative specs tried after the primary one in each round.
     #[serde(default)]
     pub fallback: Vec<GrabSpec>,
+    /// Post-success automation: open all ports on default security lists.
+    #[serde(default)]
+    pub post_open_ports: bool,
+    /// Post-success automation: enable IPv6 on the newly created instance.
+    #[serde(default)]
+    pub post_enable_ipv6: bool,
 }
 
 fn default_display_name() -> String {
@@ -442,8 +448,60 @@ impl GrabberManager {
                                     }
                                 }
                                 me.persist().await;
+                                let mut post_notes = Vec::new();
+                                if req.post_open_ports {
+                                    match network::list_security_lists(&p.client).await {
+                                        Ok(lists) => {
+                                            let mut opened = 0usize;
+                                            for sl in lists {
+                                                if network::open_all_ports(&p.client, &sl.id).await.is_ok() {
+                                                    opened += 1;
+                                                }
+                                            }
+                                            let line = format!("🛡️ 已自动放通 {} 个安全列表全端口", opened);
+                                            post_notes.push(line.clone());
+                                            if let Some(j) = me.jobs.write().await.get_mut(&id) {
+                                                j.push_log(line);
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let line = format!("⚠️ 自动放通安全组失败: {:#}", e);
+                                            post_notes.push(line.clone());
+                                            if let Some(j) = me.jobs.write().await.get_mut(&id) {
+                                                j.push_log(line);
+                                            }
+                                        }
+                                    }
+                                }
+                                if req.post_enable_ipv6 {
+                                    match network::enable_ipv6_for_instance(&p.client, &inst_id).await {
+                                        Ok(v) => {
+                                            let ip6 = v.get("ipv6").and_then(|x| x.as_str()).unwrap_or("已开启");
+                                            let line = format!("🌐 已自动开启 IPv6: {}", ip6);
+                                            post_notes.push(line.clone());
+                                            if let Some(j) = me.jobs.write().await.get_mut(&id) {
+                                                j.push_log(line);
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let line = format!("⚠️ 自动开启 IPv6 失败: {:#}", e);
+                                            post_notes.push(line.clone());
+                                            if let Some(j) = me.jobs.write().await.get_mut(&id) {
+                                                j.push_log(line);
+                                            }
+                                        }
+                                    }
+                                }
+                                if !post_notes.is_empty() {
+                                    me.persist().await;
+                                }
+                                let extra = if post_notes.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("\n{}", post_notes.join("\n"))
+                                };
                                 let msg = format!(
-                                    "账号: {} ({})\n规格: {} ({}C/{}G)\n可用域: {}\n实例 OCID: `{}`\n公网 IP: `{}`",
+                                    "账号: {} ({})\n规格: {} ({}C/{}G)\n可用域: {}\n实例 OCID: `{}`\n公网 IP: `{}`{}",
                                     account.label(),
                                     p.client.region,
                                     spec.shape,
@@ -451,7 +509,8 @@ impl GrabberManager {
                                     spec.memory_in_gbs,
                                     ad,
                                     inst_id,
-                                    pub_ip.as_deref().unwrap_or("分配中")
+                                    pub_ip.as_deref().unwrap_or("分配中"),
+                                    extra
                                 );
                                 crate::automation::emit(
                                     crate::automation::Event::new("grab_succeeded", &account, &p.client.region)

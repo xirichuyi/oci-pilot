@@ -177,59 +177,77 @@ export function BootVolumesPage({ route }: { route: Route }) {
         const totalLimit = okAccs.length * FREE_GB
         const overCnt = okAccs.filter((a) => a.used > FREE_GB).length
         const nearCnt = okAccs.filter((a) => a.used >= 180 && a.used <= FREE_GB).length
-        const shown = expandQuota ? perAcc : perAcc.slice(0, 6)
+        const alertAccs = perAcc.filter((a) => a.failed || a.used >= 180)
+        // Compact alert-first mode when > 3 accounts: default to showing only alert accounts (or top 3 if none)
+        const compactMode = perAcc.length > 3
+        const shown = expandQuota
+          ? perAcc
+          : compactMode
+            ? alertAccs.length > 0
+              ? alertAccs.slice(0, 8)
+              : []
+            : perAcc
         return (
           <div className="card mb-4 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
                 <span className="font-semibold text-ink">多账号免费存储额度</span>
                 <span className="text-ink-2">
                   总计 <b>{totalUsed}</b> / {totalLimit} GB（{okAccs.length} 个正常账号 × {FREE_GB} GB
                   {failedIds.size > 0 ? `，${failedIds.size} 个加载失败` : ''}）
                 </span>
-                {overCnt > 0 && <Badge tone="bad" dot>{overCnt} 个账号已超 200 GB</Badge>}
+                {overCnt > 0 && <Badge tone="bad" dot>{overCnt} 个超 200G</Badge>}
                 {nearCnt > 0 && <Badge tone="warn" dot>{nearCnt} 个接近上限</Badge>}
+                {compactMode && !expandQuota && alertAccs.length === 0 && (
+                  <Badge tone="good" dot>全部健康</Badge>
+                )}
               </div>
-              {perAcc.length > 6 && (
+              {compactMode && (
                 <button type="button" className="link text-[12px]" onClick={() => setExpandQuota((v) => !v)}>
-                  {expandQuota ? '收起' : `展开全部 ${perAcc.length} 个账号`}
+                  {expandQuota
+                    ? '收起正常账号'
+                    : alertAccs.length > 0
+                      ? `展开全部 ${perAcc.length} 个账号`
+                      : `查看全部 ${perAcc.length} 个账号`}
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {shown.map((a) => {
-                const active = accs.length === 1 && accs[0] === a.id
-                return (
-                  <button
-                    key={a.id}
-                    type="button"
-                    disabled={a.failed}
-                    onClick={() => setAccs(active ? [] : [a.id])}
-                    className={`rounded-lg border p-2.5 text-left transition-colors ${
-                      a.failed
-                        ? 'cursor-not-allowed border-bad/25 bg-bad-soft/30 opacity-75'
-                        : active
-                          ? 'border-accent bg-accent-soft/40'
-                          : 'border-line bg-surface-2 hover:border-line-strong'
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
-                      <span className="truncate font-medium text-ink">{a.name}</span>
+            {shown.length > 0 && (
+              <div className={`mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${expandQuota && perAcc.length > 8 ? 'max-h-60 overflow-y-auto pr-1' : ''}`}>
+                {shown.map((a) => {
+                  const active = accs.length === 1 && accs[0] === a.id
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      disabled={a.failed}
+                      onClick={() => setAccs(active ? [] : [a.id])}
+                      className={`rounded-lg border p-2.5 text-left transition-colors ${
+                        a.failed
+                          ? 'cursor-not-allowed border-bad/25 bg-bad-soft/30 opacity-75'
+                          : active
+                            ? 'border-accent bg-accent-soft/40'
+                            : 'border-line bg-surface-2 hover:border-line-strong'
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
+                        <span className="truncate font-medium text-ink">{a.name}</span>
+                        {a.failed ? (
+                          <span className="flex-none text-[11px] font-semibold text-bad">加载失败</span>
+                        ) : a.used > FREE_GB ? (
+                          <span className="flex-none text-[11px] font-semibold text-bad">超额</span>
+                        ) : null}
+                      </div>
                       {a.failed ? (
-                        <span className="flex-none text-[11px] font-semibold text-bad">加载失败</span>
-                      ) : a.used > FREE_GB ? (
-                        <span className="flex-none text-[11px] font-semibold text-bad">超额</span>
-                      ) : null}
-                    </div>
-                    {a.failed ? (
-                      <div className="py-1 text-[12px] text-ink-3">无法获取引导卷用量</div>
-                    ) : (
-                      <Meter used={a.used} limit={FREE_GB} unit="GB" />
-                    )}
-                  </button>
-                )
-              })}
-            </div>
+                        <div className="py-1 text-[12px] text-ink-3">无法获取引导卷用量</div>
+                      ) : (
+                        <Meter used={a.used} limit={FREE_GB} unit="GB" />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
         )
       })()}
