@@ -101,7 +101,7 @@ export function Dashboard() {
         <PageHeader icon={LayoutDashboard} title="概览" />
         <EmptyState
           icon={Users}
-          title="先导入一个甲骨文云账号"
+          title="先导入一个云账号"
           action={
             <a className="btn btn-primary" href={href('/identity/accounts?import=1')}>
               <Plus /> 导入账号

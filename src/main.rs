@@ -11,6 +11,7 @@ mod tasks;
 mod grabber;
 mod notify;
 mod oci;
+mod quick_import;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};

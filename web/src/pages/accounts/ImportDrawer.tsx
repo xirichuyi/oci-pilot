@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { CheckCircle2, FileUp, Plus, Upload, XCircle } from 'lucide-react'
 import { api } from '../../api'
 import { errMsg } from '../../lib/hooks'
 import { Field, Tabs } from '../../ui/bits'
 import { Drawer } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
+import { QuickImport } from './QuickImport'
 
 function parseIni(text: string) {
   const out: Record<string, string> = {}
@@ -76,7 +77,7 @@ function DropText({
 
 export function ImportDrawer({ open, onClose, onImported }: { open: boolean; onClose: () => void; onImported: () => void }) {
   const toast = useToast()
-  const [mode, setMode] = useState<'single' | 'batch'>('single')
+  const [mode, setMode] = useState<'console' | 'single' | 'batch'>('console')
   const [name, setName] = useState('')
   const [ini, setIni] = useState('')
   const [pem, setPem] = useState('')
@@ -135,6 +136,11 @@ export function ImportDrawer({ open, onClose, onImported }: { open: boolean; onC
     }
   }
 
+  const quickDone = useCallback(() => {
+    onImported()
+    onClose()
+  }, [onImported, onClose])
+
   const canSubmit = mode === 'single' ? iniOk && isPem(pem) : ready.length > 0
 
   return (
@@ -149,9 +155,11 @@ export function ImportDrawer({ open, onClose, onImported }: { open: boolean; onC
           <button className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn btn-primary" onClick={submit} disabled={busy || !canSubmit}>
-            <Plus /> {busy ? '验证并导入中…' : mode === 'single' ? '验证并导入' : `导入 ${ready.length} 个账号`}
-          </button>
+          {mode !== 'console' && (
+            <button className="btn btn-primary" onClick={submit} disabled={busy || !canSubmit}>
+              <Plus /> {busy ? '验证并导入中…' : mode === 'single' ? '验证并导入' : `导入 ${ready.length} 个账号`}
+            </button>
+          )}
         </>
       }
     >
@@ -159,12 +167,15 @@ export function ImportDrawer({ open, onClose, onImported }: { open: boolean; onC
         value={mode}
         onChange={setMode}
         tabs={[
+          { id: 'console', label: '从控制台快捷导入' },
           { id: 'single', label: '单个导入' },
           { id: 'batch', label: '批量导入（多文件）' },
         ]}
       />
 
-      {mode === 'single' ? (
+      {mode === 'console' ? (
+        open && <QuickImport onImported={quickDone} />
+      ) : mode === 'single' ? (
         <div className="space-y-4">
           <DropText
             label="OCI 配置（~/.oci/config）"

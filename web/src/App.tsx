@@ -8,6 +8,7 @@ import { errMsg } from './lib/hooks'
 import { href, Route, useRoute } from './lib/router'
 import { AccountDetail } from './pages/accounts/AccountDetail'
 import { AccountsPage } from './pages/accounts/AccountsPage'
+import { QiRelay } from './pages/accounts/QiRelay'
 import { Dashboard } from './pages/Dashboard'
 import { GrabberPage } from './pages/grabber/GrabberPage'
 import { InstanceDetail } from './pages/instances/InstanceDetail'
@@ -202,6 +203,10 @@ export default function App() {
       .catch(() => setLocked(false))
     return () => window.removeEventListener('oci-auth-required', onAuth)
   }, [])
+
+  // Quick-import relay window opened by the console bookmarklet: token-gated, no panel login needed.
+  const relay = /^#\/qi\/([0-9a-f]{48})$/.exec(window.location.hash)
+  if (relay) return <QiRelay token={relay[1]} />
 
   if (locked === null) return null
 

@@ -35,7 +35,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       out.push({ id: `nav:${n.path}`, group: '前往', label: n.label, sub: n.desc, icon: n.icon, keywords: `${n.label} ${n.group ?? ''} ${n.desc}`, run: () => navigate(n.path) })
     out.push(
       { id: 'act:grab', group: '操作', label: '创建抢机任务', icon: Rocket, keywords: 'create grab 抢机 新建 arm', run: () => navigate('/compute/grabber?create=1') },
-      { id: 'act:import', group: '操作', label: '导入甲骨文账号', icon: Plus, keywords: 'import account 导入 添加', run: () => navigate('/identity/accounts?import=1') },
+      { id: 'act:import', group: '操作', label: '导入云账号', icon: Plus, keywords: 'import account 导入 添加', run: () => navigate('/identity/accounts?import=1') },
       { id: 'act:probe', group: '操作', label: '巡检全部账号', icon: RefreshCw, keywords: 'probe health 探活 巡检 刷新', run: () => app.reloadFleet() },
       {
         id: 'act:theme',

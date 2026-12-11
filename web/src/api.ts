@@ -416,6 +416,12 @@ export const api = {
   listAccounts: () => req<AccountSummary[]>('/accounts'),
   addAccount: (payload: { name?: string; ini_config: string; private_key_pem: string; default_ssh_pub_key?: string; proxy?: string }) =>
     req<AccountSummary>('/accounts', post(payload)),
+  quickImportCreate: (origin: string) => req<{ token: string; expires_in: number; command: string }>('/accounts/quick-import', post({ origin })),
+  quickImportStatus: (token: string) =>
+    req<{ status: 'pending' | 'importing' | 'done' | 'failed' | 'expired'; error?: string | null; source?: string | null; attempts?: number; account?: AccountSummary | null; expires_in?: number }>(
+      `/accounts/quick-import/${token}`,
+    ),
+  quickImportCancel: (token: string) => req<{ ok: boolean }>(`/accounts/quick-import/${token}`, { method: 'DELETE' }),
   batchAddAccounts: (items: { name?: string; ini_config: string; private_key_pem: string; default_ssh_pub_key?: string; proxy?: string }[]) =>
     req<{ added: AccountSummary[]; failed: { index: number; name: string; error: string }[] }>('/accounts/batch', post({ items })),
   updateAccount: (id: string, patch: { name?: string; default_ssh_pub_key?: string; proxy?: string; compartment_id?: string; note?: string; group?: string }) =>
@@ -552,4 +558,24 @@ export const api = {
     req<{ started: GrabJobView[]; failed: { account: string; error: string }[] }>('/fleet/grab', post(payload)),
   fleetBatchOpenPorts: (account_ids: string[]) =>
     req<{ results: { account: string; ok: boolean; opened_lists?: number; error?: string }[] }>('/fleet/open-all-ports', post({ account_ids })),
+}
+
+/**
+ * Deliver a console-generated key to a quick-import session (public, token-gated endpoint).
+ * Retries while the new key is still propagating.
+ */
+export async function deliverQuickImport(
+  token: string,
+  payload: { ini_config: string; private_key_pem: string; source: string },
+  onWait?: (attempt: number) => void,
+): Promise<AccountSummary> {
+  for (let i = 0; i < 12; i++) {
+    const res = await fetch(`/api/qi/${token}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    const d = await res.json().catch(() => ({}))
+    if (res.ok) return d.account as AccountSummary
+    if (!d.retry) throw new Error(d.error || `HTTP ${res.status}`)
+    onWait?.(i + 1)
+    await new Promise((r) => setTimeout(r, 10_000))
+  }
+  throw new Error('等待密钥生效超时')
 }

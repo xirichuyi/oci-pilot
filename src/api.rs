@@ -72,7 +72,9 @@ pub(crate) struct RegionQ {
 pub fn build_router(state: AppState) -> Router {
     let public_auth = Router::new()
         .route("/auth/status", get(auth_status))
-        .route("/auth/login", post(auth_login));
+        .route("/auth/login", post(auth_login))
+        // One-time quick-import endpoints, reached from Cloud Shell / the console page (token-gated).
+        .merge(crate::quick_import::public_routes());
 
     let api = Router::new()
         .route("/auth/logout", post(auth_logout))
@@ -156,6 +158,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/backup/export", post(backup_export))
         .route("/backup/import", post(backup_import))
         .merge(crate::api_ext::routes())
+        .merge(crate::quick_import::routes())
         .layer(middleware::from_fn_with_state(state.clone(), crate::cache::cache_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
@@ -300,15 +303,24 @@ async fn build_account(req: AddAccountReq) -> anyhow::Result<AccountConfig> {
 }
 
 async fn add_account(State(state): State<AppState>, Json(req): Json<AddAccountReq>) -> ApiResult<AccountSummary> {
+    Ok(Json(store_new_account(&state, req).await?))
+}
+
+async fn store_new_account(state: &AppState, req: AddAccountReq) -> anyhow::Result<AccountSummary> {
     let acc = build_account(req).await?;
     let mut cfg = state.config.write().await;
     if cfg.accounts.iter().any(|a| same_identity(a, &acc)) {
-        return Err(anyhow::anyhow!("这个账号（同一用户与密钥）已经导入过了").into());
+        anyhow::bail!("这个账号（同一用户与密钥）已经导入过了");
     }
     let summary = acc.redacted();
     cfg.accounts.push(acc);
-    save(&state, &cfg).await?;
-    Ok(Json(summary))
+    save(state, &cfg).await?;
+    Ok(summary)
+}
+
+/// Verify and store an account from a config + private key (used by quick import).
+pub(crate) async fn import_account(state: &AppState, ini_config: String, private_key_pem: String, name: Option<String>) -> anyhow::Result<AccountSummary> {
+    store_new_account(state, AddAccountReq { name, ini_config, private_key_pem, default_ssh_pub_key: None, proxy: None }).await
 }
 
 #[derive(Deserialize)]

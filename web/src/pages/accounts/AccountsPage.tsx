@@ -380,7 +380,7 @@ export function AccountsPage({ route }: { route: Route }) {
         title="租户账号"
         description={
           <>
-            已导入 {app.accounts.length} 个甲骨文云账号。
+            已导入 {app.accounts.length} 个云账号。
             {app.fleetAt && <span> 健康和额度数据更新于 {fmtAgo(new Date(app.fleetAt).toISOString(), now)}。</span>}
           </>
         }
