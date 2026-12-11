@@ -187,20 +187,85 @@ function Login({ onUnlocked, totp }: { onUnlocked: () => void; totp: boolean }) 
   )
 }
 
+function Setup({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState('')
+  const [pw2, setPw2] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const short = pw.length > 0 && pw.trim().length < 8
+  const mismatch = pw2.length > 0 && pw !== pw2
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr('')
+    try {
+      const res = await api.authSetup(pw)
+      setPilotToken(res.token)
+      onDone()
+    } catch (e) {
+      setErr(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-bg p-4">
+      <form onSubmit={submit} className="card anim-pop w-full max-w-[400px] p-6" style={{ boxShadow: 'var(--shadow-pop)' }}>
+        <div className="mb-4 flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-[var(--accent-ink)]">
+            <Cloud className="h-5 w-5" />
+          </span>
+          <div>
+            <h1 className="text-[16px] font-semibold leading-tight">欢迎使用 OCI Pilot</h1>
+            <p className="text-[12px] text-ink-3">首次使用，请先设置登录密码</p>
+          </div>
+        </div>
+        <p className="mb-4 rounded-[8px] bg-surface-2 px-3 py-2 text-[12.5px] text-ink-2">
+          面板可以操作你所有的云账号，设置密码后才能进入。忘记密码时，可以在服务器上运行 <code className="mono">oci-pilot reset-password</code> 重置。
+        </p>
+        <label className="field-label" htmlFor="pw">
+          登录密码（至少 8 位）
+        </label>
+        <input id="pw" type="password" autoFocus className="input" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
+        <label className="field-label mt-3" htmlFor="pw2">
+          再输入一次
+        </label>
+        <input id="pw2" type="password" className="input" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" />
+        {(short || mismatch || err) && <p className="mt-2 text-[12px] text-bad">{err || (short ? '至少 8 位' : '两次输入的密码不一致')}</p>}
+        <button type="submit" className="btn btn-primary mt-4 w-full" disabled={busy || pw.trim().length < 8 || pw !== pw2}>
+          <Lock /> {busy ? '设置中…' : '设置密码并进入'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
+type Gate = 'loading' | 'setup' | 'login' | 'open'
+
 export default function App() {
-  const [locked, setLocked] = useState<boolean | null>(null)
+  const [gate, setGate] = useState<Gate>('loading')
   const [totp, setTotp] = useState(false)
 
   useEffect(() => {
-    const onAuth = () => setLocked(true)
+    const check = (afterReject: boolean) =>
+      api
+        .authStatus()
+        .then((s) => {
+          setTotp(s.totp)
+          if (s.needs_setup) setGate('setup')
+          else if (s.locked && (afterReject || !getPilotToken())) setGate('login')
+          else setGate('open')
+        })
+        .catch(() => setGate(afterReject ? 'login' : 'open'))
+    // A 401 means the session expired or was revoked, or the password was reset from the server.
+    const onAuth = () => {
+      setPilotToken('')
+      check(true)
+    }
     window.addEventListener('oci-auth-required', onAuth)
-    api
-      .authStatus()
-      .then((s) => {
-        setTotp(s.totp)
-        setLocked(s.locked && !getPilotToken())
-      })
-      .catch(() => setLocked(false))
+    check(false)
     return () => window.removeEventListener('oci-auth-required', onAuth)
   }, [])
 
@@ -208,12 +273,14 @@ export default function App() {
   const relay = /^#\/qi\/([0-9a-f]{48})$/.exec(window.location.hash)
   if (relay) return <QiRelay token={relay[1]} />
 
-  if (locked === null) return null
+  if (gate === 'loading') return null
 
   return (
     <ToastProvider>
-      {locked ? (
-        <Login totp={totp} onUnlocked={() => setLocked(false)} />
+      {gate === 'setup' ? (
+        <Setup onDone={() => setGate('open')} />
+      ) : gate === 'login' ? (
+        <Login totp={totp} onUnlocked={() => setGate('open')} />
       ) : (
         <AppProvider>
           <Console />

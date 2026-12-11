@@ -1,4 +1,6 @@
 mod api;
+mod auth_guard;
+mod backup;
 mod cache;
 mod config;
 mod api_ext;
@@ -34,6 +36,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Reset the panel login: clears the password (and 2FA) and signs out every browser.
+    /// The running server applies it within a minute; then set a new password in the browser.
+    ResetPassword {
+        /// Keep two-factor authentication enabled
+        #[arg(long)]
+        keep_totp: bool,
+    },
+    /// Copy config.json, master.key and job state into data/backups/<time>/ now
+    Backup,
     /// Start the Web UI + REST API server
     Serve {
         #[arg(long, default_value = "0.0.0.0")]
@@ -141,6 +152,17 @@ async fn main() -> Result<()> {
     let cfg_path = default_config_path();
 
     match cli.command {
+        Commands::ResetPassword { keep_totp } => {
+            let p = auth_guard::request_reset(keep_totp)?;
+            println!("已提交重置请求（{}）。", p.display());
+            println!("- 服务正在运行：1 分钟内生效；想立即生效可以重启服务（systemctl restart oci-pilot）。");
+            println!("- 服务没在运行：下次启动时生效。");
+            println!("生效后打开面板，会进入「设置登录密码」页面{}。", if keep_totp { "，两步验证保持开启" } else { "，两步验证也已关闭" });
+        }
+        Commands::Backup => {
+            let b = backup::run(&crypto::data_dir())?;
+            println!("已备份到 {}（{}）", crypto::data_dir().join("backups").join(&b.name).display(), b.files.join("、"));
+        }
         Commands::Serve { host, port } => {
             api::run_server(&host, port).await?;
         }

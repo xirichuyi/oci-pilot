@@ -62,9 +62,11 @@ pub fn routes() -> Router<AppState> {
 
 /// Routes reachable without the panel login; every one requires a live session token.
 pub fn public_routes() -> Router<AppState> {
+    // The bookmarklet posts from the console's origin; nothing else in the API allows cross-origin calls.
     Router::new()
         .route("/qi/{token}/cloudshell.sh", get(cloudshell_script))
         .route("/qi/{token}", post(deliver))
+        .layer(tower_http::cors::CorsLayer::permissive())
 }
 
 fn valid_origin(o: &str) -> bool {

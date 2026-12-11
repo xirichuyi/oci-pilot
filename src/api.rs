@@ -6,8 +6,8 @@ use crate::grabber::{GrabRequest, GrabberManager};
 use crate::notify;
 use crate::oci::{OciClient, compute, governance, identity, network, publicip, storage};
 use crate::tasks::{HuntParams, TaskManager};
-use axum::extract::{Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -15,12 +15,12 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinSet;
-use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Clone)]
@@ -73,6 +73,7 @@ pub fn build_router(state: AppState) -> Router {
     let public_auth = Router::new()
         .route("/auth/status", get(auth_status))
         .route("/auth/login", post(auth_login))
+        .route("/auth/setup", post(auth_setup))
         // One-time quick-import endpoints, reached from Cloud Shell / the console page (token-gated).
         .merge(crate::quick_import::public_routes());
 
@@ -154,6 +155,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/settings/security/totp/disable", post(totp_disable))
         .route("/settings/security/tokens", post(create_api_token))
         .route("/settings/security/tokens/{token_id}", delete(revoke_token))
+        .route("/settings/security/sessions/revoke-others", post(revoke_other_sessions))
+        .route("/settings/backups", get(list_backups).post(run_backup_now))
         .route("/settings/security/rotate-key", post(rotate_master_key))
         .route("/backup/export", post(backup_export))
         .route("/backup/import", post(backup_import))
@@ -168,7 +171,6 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .nest("/api", public_auth.merge(api))
         .fallback_service(spa)
-        .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
@@ -1219,6 +1221,7 @@ async fn update_system_settings(State(state): State<AppState>, Json(req): Json<U
     if let Some(pw) = req.panel_password {
         let pw = pw.trim().to_string();
         if pw.is_empty() {
+            ensure!(no_auth_optout(), "面板必须设置登录密码。忘记密码时，在服务器上运行 oci-pilot reset-password");
             ensure!(cfg.security.totp_secret.is_empty(), "请先关闭两步验证，再移除面板密码");
             cfg.panel_password.clear();
             cfg.security.tokens.retain(|t| t.kind != "session");
@@ -1238,13 +1241,22 @@ async fn update_system_settings(State(state): State<AppState>, Json(req): Json<U
     Ok(Json(out))
 }
 
-async fn get_security(State(state): State<AppState>) -> ApiResult<Value> {
+async fn get_security(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
+    let mine = bearer_from(&headers).map(|t| crypto::sha256_hex(&t));
     let cfg = state.config.read().await;
     let tokens: Vec<Value> = cfg
         .security
         .tokens
         .iter()
-        .map(|t| json!({ "id": t.id, "name": t.name, "prefix": t.prefix, "kind": t.kind, "created_at": t.created_at, "last_used_at": t.last_used_at }))
+        .filter(|t| !crate::auth_guard::is_expired(t))
+        .map(|t| {
+            json!({
+                "id": t.id, "name": t.name, "prefix": t.prefix, "kind": t.kind,
+                "created_at": t.created_at, "last_used_at": t.last_used_at,
+                "expires_at": crate::auth_guard::session_expires_at(t).map(|d| d.to_rfc3339()),
+                "current": Some(&t.hash) == mine.as_ref(),
+            })
+        })
         .collect();
     Ok(Json(json!({
         "totp_enabled": !cfg.security.totp_secret.is_empty(),
@@ -1253,6 +1265,10 @@ async fn get_security(State(state): State<AppState>) -> ApiResult<Value> {
         "master_key_from_env": crypto::master_key_from_env(),
         "encrypted_accounts": cfg.accounts.len(),
         "tokens": tokens,
+        "session_idle_days": crate::auth_guard::SESSION_IDLE_DAYS,
+        "session_max_days": crate::auth_guard::SESSION_MAX_DAYS,
+        "login_max_fails": crate::auth_guard::MAX_FAILS,
+        "login_lock_minutes": crate::auth_guard::lock_minutes(),
     })))
 }
 
@@ -1775,6 +1791,8 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
             s2.tasks.resume_all(&accounts, &notify_cfg).await;
         });
     }
+    apply_pending_reset(&state).await;
+    crate::backup::spawn(data_dir.clone());
     spawn_monitor(state.clone());
     crate::automation::spawn(state.clone());
     crate::tgbot::spawn(state.clone());
@@ -1782,7 +1800,7 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     let addr = format!("{}:{}", host, port);
     tracing::info!("OCI Pilot Web + API listening on http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
@@ -1794,6 +1812,16 @@ async fn auth_enabled(state: &AppState) -> bool {
     env_password().is_some() || !state.config.read().await.panel_password.is_empty()
 }
 
+/// Explicit opt-out for local-only installs: `OCI_PILOT_NO_AUTH=1` keeps a password-less panel open.
+/// Without it, a panel with no password only serves the first-run setup page.
+fn no_auth_optout() -> bool {
+    std::env::var("OCI_PILOT_NO_AUTH").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false)
+}
+
+async fn needs_setup(state: &AppState) -> bool {
+    !no_auth_optout() && !auth_enabled(state).await
+}
+
 async fn check_password(state: &AppState, pw: &str) -> bool {
     if let Some(env) = env_password() {
         return crypto::constant_eq(env.as_bytes(), pw.trim().as_bytes());
@@ -1801,8 +1829,7 @@ async fn check_password(state: &AppState, pw: &str) -> bool {
     crypto::verify_password(&state.config.read().await.panel_password, pw.trim())
 }
 
-fn bearer(req: &Request) -> Option<String> {
-    let h = req.headers();
+fn bearer_from(h: &HeaderMap) -> Option<String> {
     h.get("x-pilot-token")
         .and_then(|v| v.to_str().ok())
         .map(String::from)
@@ -1810,18 +1837,29 @@ fn bearer(req: &Request) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn bearer(req: &Request) -> Option<String> {
+    bearer_from(req.headers())
+}
+
 async fn auth_middleware(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if !auth_enabled(&state).await {
-        return next.run(req).await;
+        if no_auth_optout() {
+            return next.run(req).await;
+        }
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "面板还没有设置登录密码", "needs_setup": true }))).into_response();
     }
     if let Some(tok) = bearer(&req) {
         let h = crypto::sha256_hex(&tok);
         let mut ok = false;
         {
             let mut cfg = state.config.write().await;
-            if let Some(t) = cfg.security.tokens.iter_mut().find(|t| crypto::constant_eq(t.hash.as_bytes(), h.as_bytes())) {
-                t.last_used_at = Some(chrono::Utc::now().to_rfc3339());
-                ok = true;
+            if let Some(i) = cfg.security.tokens.iter().position(|t| crypto::constant_eq(t.hash.as_bytes(), h.as_bytes())) {
+                if crate::auth_guard::is_expired(&cfg.security.tokens[i]) {
+                    cfg.security.tokens.remove(i);
+                } else {
+                    cfg.security.tokens[i].last_used_at = Some(chrono::Utc::now().to_rfc3339());
+                    ok = true;
+                }
             }
         }
         if ok {
@@ -1832,50 +1870,47 @@ async fn auth_middleware(State(state): State<AppState>, req: Request, next: Next
 }
 
 async fn auth_status(State(state): State<AppState>) -> ApiResult<Value> {
+    let setup = needs_setup(&state).await;
     let cfg = state.config.read().await;
     Ok(Json(json!({
         "locked": env_password().is_some() || !cfg.panel_password.is_empty(),
+        "needs_setup": setup,
         "totp": !cfg.security.totp_secret.is_empty(),
     })))
 }
 
-#[derive(Deserialize)]
-struct LoginReq {
-    password: String,
-    #[serde(default)]
-    code: Option<String>,
+fn too_many(secs: u64) -> Response {
+    let mins = secs.div_ceil(60);
+    (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": format!("尝试次数过多，请 {} 分钟后再试", mins), "retry_after": secs }))).into_response()
 }
 
-static LOGIN_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-async fn auth_login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> Response {
-    let fails = LOGIN_FAILS.load(std::sync::atomic::Ordering::Relaxed);
-    if fails > 3 {
-        // Slow down brute force: grows to a few seconds per attempt.
-        tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(fails.min(15)))).await;
-    }
-    if !auth_enabled(&state).await {
-        return (StatusCode::OK, Json(json!({ "ok": true, "token": "" }))).into_response();
-    }
-    if !check_password(&state, &req.password).await {
-        LOGIN_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "密码错误" }))).into_response();
-    }
-    let totp = state.config.read().await.security.totp_secret.clone();
-    if !totp.is_empty() {
-        match req.code.as_deref().filter(|c| !c.trim().is_empty()) {
-            None => return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请输入两步验证码", "need_totp": true }))).into_response(),
-            Some(c) if !crypto::totp_verify(&totp, c) => {
-                LOGIN_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "验证码错误", "need_totp": true }))).into_response();
-            }
-            _ => {}
+/// Count a failed attempt; tell the user how many are left and alert when the IP gets locked.
+async fn login_failed(state: &AppState, ip: &str, msg: &str, need_totp: bool) -> Response {
+    // A small fixed delay makes scripted guessing slower without hurting a human.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    match crate::auth_guard::fail(ip) {
+        Some(left) if left <= 2 => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": format!("{}，再错 {} 次将锁定 {} 分钟", msg, left, crate::auth_guard::lock_minutes()), "need_totp": need_totp })),
+        )
+            .into_response(),
+        Some(_) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg, "need_totp": need_totp }))).into_response(),
+        None => {
+            tracing::warn!("面板登录：{} 连续 {} 次失败，已锁定 {} 分钟", ip, crate::auth_guard::MAX_FAILS, crate::auth_guard::lock_minutes());
+            let ncfg = state.config.read().await.notify.clone();
+            let body = format!("IP {} 连续 {} 次输错面板密码或验证码，已被锁定 {} 分钟。如果不是你本人，请检查面板是否暴露在公网。", ip, crate::auth_guard::MAX_FAILS, crate::auth_guard::lock_minutes());
+            tokio::spawn(async move {
+                let _ = notify::send_notification(&ncfg, "面板登录被锁定", &body).await;
+            });
+            too_many(crate::auth_guard::lock_minutes() * 60)
         }
     }
-    LOGIN_FAILS.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn new_session(cfg: &mut AppConfig) -> String {
     let (raw, stored) = issue_token("浏览器会话", "session");
-    let mut cfg = state.config.write().await;
     cfg.security.tokens.push(stored);
+    cfg.security.tokens.retain(|t| !crate::auth_guard::is_expired(t));
     // Keep at most 20 browser sessions.
     let sessions = cfg.security.tokens.iter().filter(|t| t.kind == "session").count();
     if sessions > 20 {
@@ -1889,7 +1924,75 @@ async fn auth_login(State(state): State<AppState>, Json(req): Json<LoginReq>) ->
             }
         });
     }
+    raw
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    password: String,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+async fn auth_login(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<LoginReq>) -> Response {
+    let ip = crate::auth_guard::client_ip(peer, &headers);
+    if let Err(secs) = crate::auth_guard::check(&ip) {
+        return too_many(secs);
+    }
+    if !auth_enabled(&state).await {
+        if no_auth_optout() {
+            return (StatusCode::OK, Json(json!({ "ok": true, "token": "" }))).into_response();
+        }
+        return (StatusCode::CONFLICT, Json(json!({ "error": "面板还没有设置登录密码", "needs_setup": true }))).into_response();
+    }
+    if !check_password(&state, &req.password).await {
+        return login_failed(&state, &ip, "密码错误", false).await;
+    }
+    let totp = state.config.read().await.security.totp_secret.clone();
+    if !totp.is_empty() {
+        match req.code.as_deref().filter(|c| !c.trim().is_empty()) {
+            None => return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请输入两步验证码", "need_totp": true }))).into_response(),
+            Some(c) if !crypto::totp_verify(&totp, c) => return login_failed(&state, &ip, "验证码错误", true).await,
+            _ => {}
+        }
+    }
+    crate::auth_guard::success(&ip);
+    let mut cfg = state.config.write().await;
+    let raw = new_session(&mut cfg);
     let _ = save(&state, &cfg).await;
+    (StatusCode::OK, Json(json!({ "ok": true, "token": raw }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct SetupReq {
+    password: String,
+}
+
+/// First run: set the panel password. Only works while no password exists.
+async fn auth_setup(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(req): Json<SetupReq>) -> Response {
+    let ip = crate::auth_guard::client_ip(peer, &headers);
+    if let Err(secs) = crate::auth_guard::check(&ip) {
+        return too_many(secs);
+    }
+    let pw = req.password.trim().to_string();
+    if pw.chars().count() < 8 {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "密码至少 8 位" }))).into_response();
+    }
+    if env_password().is_some() {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "密码由环境变量 OCI_PILOT_PASSWORD 提供" }))).into_response();
+    }
+    let mut cfg = state.config.write().await;
+    // Checked under the write lock so two first-run requests can't both win.
+    if !cfg.panel_password.is_empty() {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "面板已经设置过密码，请直接登录" }))).into_response();
+    }
+    cfg.panel_password = crypto::hash_password(&pw);
+    cfg.security.tokens.retain(|t| t.kind != "session");
+    let raw = new_session(&mut cfg);
+    if let Err(e) = save(&state, &cfg).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("保存失败：{:#}", e) }))).into_response();
+    }
+    tracing::info!("面板密码已在首次设置页设置（来自 {}）", ip);
     (StatusCode::OK, Json(json!({ "ok": true, "token": raw }))).into_response()
 }
 
@@ -1903,6 +2006,55 @@ async fn auth_logout(State(state): State<AppState>, req: Request) -> ApiResult<V
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Apply a `oci-pilot reset-password` request: clear the password (and 2FA unless kept) and sign
+/// out every browser. The panel then shows the first-run setup page.
+async fn apply_pending_reset(state: &AppState) {
+    let Some(r) = crate::auth_guard::take_reset() else { return };
+    let mut cfg = state.config.write().await;
+    cfg.panel_password.clear();
+    if !r.keep_totp {
+        cfg.security.totp_secret.clear();
+    }
+    cfg.security.tokens.retain(|t| t.kind != "session");
+    match save(state, &cfg).await {
+        Ok(()) => tracing::warn!("已按命令行请求重置面板密码{}，请打开面板重新设置", if r.keep_totp { "" } else { "和两步验证" }),
+        Err(e) => tracing::error!("重置面板密码失败：{:#}", e),
+    }
+}
+
+async fn revoke_other_sessions(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
+    let mine = bearer_from(&headers).map(|t| crypto::sha256_hex(&t));
+    let mut cfg = state.config.write().await;
+    let before = cfg.security.tokens.len();
+    cfg.security.tokens.retain(|t| t.kind != "session" || Some(&t.hash) == mine.as_ref());
+    let removed = before - cfg.security.tokens.len();
+    save(&state, &cfg).await?;
+    Ok(Json(json!({ "removed": removed })))
+}
+
+fn data_dir_of(state: &AppState) -> PathBuf {
+    state.config_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("data"))
+}
+
+async fn list_backups(State(state): State<AppState>) -> ApiResult<Value> {
+    let dir = data_dir_of(&state);
+    Ok(Json(json!({
+        "dir": dir.join("backups").to_string_lossy(),
+        "keep": crate::backup::KEEP,
+        "items": crate::backup::list(&dir),
+    })))
+}
+
+async fn run_backup_now(State(state): State<AppState>) -> ApiResult<crate::backup::BackupInfo> {
+    let dir = data_dir_of(&state);
+    // Write the in-memory config first so the copy is current.
+    {
+        let cfg = state.config.read().await;
+        save(&state, &cfg).await?;
+    }
+    Ok(Json(tokio::task::spawn_blocking(move || crate::backup::run(&dir)).await??))
+}
+
 /// Periodic health probe + instance watch (unexpected stop alert / auto restart).
 fn spawn_monitor(state: AppState) {
     tokio::spawn(async move {
@@ -1914,6 +2066,7 @@ fn spawn_monitor(state: AppState) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             ticks += 1;
+            apply_pending_reset(&state).await;
             // Persist token last-used stamps every 10 minutes.
             if ticks.is_multiple_of(10) {
                 let cfg = state.config.read().await;

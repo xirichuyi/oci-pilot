@@ -92,6 +92,8 @@
 - **Telegram Bot 交互控制**：支持 `/list`（分页展示跨账号实例与租户/区域标签）、快捷开关机、换 IP 等远程操作。
 - **内置分层 TTL 磁盘缓存**：零外部依赖（无需单独部署 Redis），准静态元数据缓存 6h、低频资源 5m、实例/概览 2m，异步落盘至 `data/cache.json`；任何成功的云端写操作（包括抢机、工作流、Bot 等后台任务）都会失效对应账号缓存；页面上的「刷新」、操作后的重新加载与状态轮询自动带 `?refresh=1` 绕过缓存。
 - **多账号请求错峰**：同一台服务器管理多个账号时，跨账号请求最多 3 个并发并随机错开，后台巡检逐个账号间隔 1–3 秒，避免多个租户在同一秒集中调用 API；每个账号还可单独设置出口代理。
+- **登录保护**：首次打开面板必须先设置登录密码（未设置时所有接口都拒绝访问）；浏览器会话 7 天不用自动退出、最长 30 天；同一 IP 连续输错 5 次密码或验证码锁定 15 分钟并发送通知（在 Cloudflare Tunnel / 本机反向代理后面会识别真实访客 IP）；设置页可查看并注销登录中的设备。除快捷导入接口外不允许跨域调用。
+- **自动备份**：每天把 `config.json`、`master.key` 与任务状态复制到 `data/backups/<时间>/`，保留最近 7 份，也可在「安全与备份」页立即备份。
 - **安全与备份**：本地 `data/master.key` 对私钥与敏感配置进行 AES-256-GCM 加密存储；支持面板密码、TOTP 两步验证（2FA）、API Token 管理、主密钥轮换与加密配置包导出/导入。
 
 ---
@@ -134,7 +136,21 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-### 4. 开发
+### 4. 忘记密码 / 备份
+
+```bash
+# 清除面板密码和两步验证、注销所有浏览器；运行中的服务 1 分钟内生效，之后打开面板重新设置密码
+oci-pilot reset-password            # 加 --keep-totp 保留两步验证
+
+# 立即备份到 data/backups/<时间>/（服务每天也会自动备份）
+oci-pilot backup
+```
+
+从自动备份恢复：停止服务，把 `data/backups/<时间>/` 里的文件复制回 `data/`，再启动服务。
+
+只在本机使用、确定不需要登录时，可以设置环境变量 `OCI_PILOT_NO_AUTH=1` 跳过首次设置密码。
+
+### 5. 开发
 
 ```bash
 cd web
@@ -145,7 +161,7 @@ npm run build   # 类型检查 + 构建到 web/dist（后端直接托管 web/dis
 cargo clippy && cargo test
 ```
 
-### 5. CLI 命令行用法
+### 6. CLI 命令行用法
 
 ```bash
 # 导入账号
@@ -182,8 +198,9 @@ oci-pilot grab --account frankfurt --ocpus 2 --memory 12 --disk 50 --interval 40
   - `data/cache.json`：分层 TTL 缓存快照
   - `data/health_history.json`：账号巡检历史记录
   - `data/jobs.json` / `data/tasks.json`：抢机与后台任务状态
+  - `data/backups/`：每日自动备份（保留 7 份）
 - **备份**：`data/master.key` 必须和 `data/config.json` 一起备份，缺少主密钥将无法解密账号私钥。
-- **公网部署建议**：务必在「系统 → 系统设置 / 安全与备份」中开启面板密码与 TOTP 两步验证，并配合 HTTPS 反向代理（Caddy / Nginx / Cloudflare Tunnel）访问。
+- **公网部署建议**：首次打开时设置面板密码，并在「安全与备份」中开启 TOTP 两步验证，配合 HTTPS 反向代理（Caddy / Nginx / Cloudflare Tunnel）访问。
 
 ## License
 

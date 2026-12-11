@@ -284,7 +284,7 @@ export function SystemPage() {
             <p className="text-[13px] text-ink-2">密码由环境变量 OCI_PILOT_PASSWORD 提供，请在服务配置中修改。</p>
           ) : (
             <>
-              <p className="mb-3 text-[12px] text-ink-3">面板暴露在公网时务必设置密码（至少 8 位）。修改密码会让其他浏览器的登录全部失效，当前浏览器保持登录。</p>
+              <p className="mb-3 text-[12px] text-ink-3">登录密码至少 8 位。修改密码会让其他浏览器的登录全部失效，当前浏览器保持登录。忘记密码时，在服务器上运行 oci-pilot reset-password。</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label={hasPw ? '新密码' : '密码'}>
                   <input type="password" className="input" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
@@ -296,11 +296,6 @@ export function SystemPage() {
               {pw && pw.length < 8 && <p className="mt-2 text-[12px] text-bad">至少 8 位</p>}
               {pw && pw2 && pw !== pw2 && <p className="mt-2 text-[12px] text-bad">两次输入的密码不一致</p>}
               <div className="mt-3 flex justify-end gap-2">
-                {hasPw && (
-                  <button className="btn btn-danger-ghost" onClick={() => save({ panel_password: '' }, '已关闭面板密码')} disabled={busy}>
-                    关闭密码
-                  </button>
-                )}
                 <button className="btn btn-primary" onClick={() => save({ panel_password: pw.trim() }, hasPw ? '密码已更新' : '密码已设置')} disabled={busy || pw.trim().length < 8 || pw !== pw2}>
                   <Lock /> {hasPw ? '修改密码' : '设置密码'}
                 </button>

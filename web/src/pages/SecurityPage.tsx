@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { Download, KeyRound, Plus, RefreshCw, ShieldCheck, Smartphone, Upload } from 'lucide-react'
+import { Download, KeyRound, Plus, RefreshCw, Save, ShieldCheck, Smartphone, Upload } from 'lucide-react'
 import { api, BackupEnvelope } from '../api'
 import { useApp } from '../app/store'
 import { fmtAgo, fmtTime } from '../lib/format'
@@ -14,6 +14,7 @@ export function SecurityPage() {
   const toast = useToast()
   const app = useApp()
   const sec = useAsync(() => api.getSecurity(), [])
+  const backups = useAsync(() => api.listBackups(), [])
   const s = sec.data
 
   // 2FA
@@ -147,21 +148,79 @@ export function SecurityPage() {
           )}
         </Section>
 
-        <Section title={`登录会话（${sessions.length}）`} pad={false}>
+        <Section
+          title={`登录会话（${sessions.length}）`}
+          pad={false}
+          actions={
+            sessions.length > 1 ? (
+              <button className="btn btn-sm" disabled={busy} onClick={() => run(() => api.revokeOtherSessions(), '已退出其他所有设备')}>
+                退出其他设备
+              </button>
+            ) : undefined
+          }
+        >
+          <p className="px-4 pt-3 text-[12px] text-ink-3">
+            {s?.session_idle_days ?? 7} 天不用自动退出，最长保持 {s?.session_max_days ?? 30} 天。同一 IP 连续输错 {s?.login_max_fails ?? 5} 次密码或验证码会被锁定{' '}
+            {s?.login_lock_minutes ?? 15} 分钟，并发送通知。
+          </p>
           {sessions.length === 0 ? (
-            <p className="px-4 py-6 text-center text-ink-3">{s?.has_password ? '没有会话' : '未设置面板密码，无需登录'}</p>
+            <p className="px-4 py-6 text-center text-ink-3">没有会话</p>
           ) : (
             <table className="tbl">
               <tbody>
                 {sessions.map((t) => (
                   <tr key={t.id}>
-                    <td className="text-[12px]">登录于 {fmtTime(t.created_at)}</td>
-                    <td className="text-[12px] text-ink-3">{t.last_used_at ? `活跃 ${fmtAgo(t.last_used_at)}` : '—'}</td>
-                    <td className="w-px text-right">
-                      <button className="btn btn-sm btn-ghost" onClick={() => run(() => api.revokeToken(t.id), '已注销该会话')}>
-                        注销
-                      </button>
+                    <td className="text-[12px]">
+                      登录于 {fmtTime(t.created_at)} {t.current && <Badge tone="good">当前设备</Badge>}
                     </td>
+                    <td className="text-[12px] text-ink-3">{t.last_used_at ? `活跃 ${fmtAgo(t.last_used_at)}` : '—'}</td>
+                    <td className="text-[12px] text-ink-3">{t.expires_at ? `${fmtTime(t.expires_at)} 过期` : ''}</td>
+                    <td className="w-px text-right">
+                      {!t.current && (
+                        <button className="btn btn-sm btn-ghost" onClick={() => run(() => api.revokeToken(t.id), '已注销该会话')}>
+                          注销
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Section>
+
+        <Section
+          title="自动备份"
+          pad={false}
+          actions={
+            <button
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={async () => {
+                if (await run(() => api.runBackup(), '已备份')) backups.reload(true)
+              }}
+            >
+              <Save /> 立即备份
+            </button>
+          }
+        >
+          <p className="px-4 pt-3 text-[12px] text-ink-3">
+            每天自动把配置、主密钥和任务状态复制到服务器的 <code className="mono">{backups.data?.dir ?? 'data/backups'}</code>，保留最近 {backups.data?.keep ?? 7} 份。用于误操作或文件损坏时恢复：停止服务后把对应文件夹里的文件复制回{' '}
+            <code className="mono">data/</code> 即可。它和原数据在同一块磁盘上，异地保存请用下面的「加密备份导出」。
+          </p>
+          {backups.error && <p className="px-4 py-3 text-[12px] text-bad">{backups.error}</p>}
+          {backups.data && backups.data.items.length === 0 ? (
+            <p className="px-4 py-6 text-center text-ink-3">还没有备份（服务启动约 2 分钟后会自动备份一次）</p>
+          ) : (
+            <table className="tbl">
+              <tbody>
+                {backups.data?.items.map((b, i) => (
+                  <tr key={b.name}>
+                    <td className="text-[12px]">
+                      {b.created_at ? fmtTime(b.created_at) : b.name} {i === 0 && <Badge tone="good">最新</Badge>}
+                    </td>
+                    <td className="text-[12px] text-ink-3">{b.files.join('、')}</td>
+                    <td className="text-right text-[12px] text-ink-3">{(b.bytes / 1024).toFixed(1)} KB</td>
                   </tr>
                 ))}
               </tbody>

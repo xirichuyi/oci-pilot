@@ -144,7 +144,28 @@ export interface SecuritySettings {
   master_key_fingerprint: string
   master_key_from_env: boolean
   encrypted_accounts: number
-  tokens: { id: string; name: string; prefix: string; kind: 'session' | 'api'; created_at: string; last_used_at?: string | null }[]
+  tokens: {
+    id: string
+    name: string
+    prefix: string
+    kind: 'session' | 'api'
+    created_at: string
+    last_used_at?: string | null
+    expires_at?: string | null
+    /** the session this browser is using */
+    current?: boolean
+  }[]
+  session_idle_days?: number
+  session_max_days?: number
+  login_max_fails?: number
+  login_lock_minutes?: number
+}
+
+export interface LocalBackup {
+  name: string
+  created_at: string
+  files: string[]
+  bytes: number
 }
 
 export interface SystemSettings {
@@ -520,7 +541,11 @@ export const api = {
   deleteTask: (id: string) => req(`/tasks/${id}`, { method: 'DELETE' }),
 
   // settings & auth
-  authStatus: () => req<{ locked: boolean; totp: boolean }>('/auth/status'),
+  authStatus: () => req<{ locked: boolean; totp: boolean; needs_setup?: boolean }>('/auth/status'),
+  authSetup: (password: string) => req<{ ok: boolean; token: string }>('/auth/setup', post({ password })),
+  revokeOtherSessions: () => req<{ removed: number }>('/settings/security/sessions/revoke-others', post()),
+  listBackups: () => req<{ dir: string; keep: number; items: LocalBackup[] }>('/settings/backups'),
+  runBackup: () => req<LocalBackup>('/settings/backups', post()),
   authLogin: (password: string, code?: string) => req<{ ok: boolean; token: string }>('/auth/login', post({ password, code })),
   authLogout: () => req('/auth/logout', post()),
   getNotify: () => req<NotifyConfig>('/notify'),
