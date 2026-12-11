@@ -47,6 +47,8 @@ export function Menu({
     const left = align === 'end' ? Math.max(8, r.right - width) : Math.min(r.left, window.innerWidth - width - 8)
     const maxHeight = Math.max(160, up ? above : below)
     setPos(up ? { left, bottom: window.innerHeight - r.top + 4, maxHeight } : { left, top: r.bottom + 4, maxHeight })
+    // `items` is a new array on every render; only its size affects the estimate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, align, width, items.length])
 
   useEffect(() => {

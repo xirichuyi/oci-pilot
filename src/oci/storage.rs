@@ -31,11 +31,10 @@ pub async fn list_boot_volumes(client: &OciClient) -> Result<Vec<BootVolumeInfo>
         );
         if let Ok(atts) = client.get(&host, &att_path).await {
             for a in atts.as_array().cloned().unwrap_or_default() {
-                if a.get("lifecycleState").and_then(Value::as_str) == Some("ATTACHED") {
-                    if let Some(bv_id) = a.get("bootVolumeId").and_then(Value::as_str) {
+                if a.get("lifecycleState").and_then(Value::as_str) == Some("ATTACHED")
+                    && let Some(bv_id) = a.get("bootVolumeId").and_then(Value::as_str) {
                         attached_ids.insert(bv_id.to_string());
                     }
-                }
             }
         }
 

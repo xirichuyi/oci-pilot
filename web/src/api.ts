@@ -348,7 +348,9 @@ export function setPilotToken(token: string) {
   try {
     if (token) localStorage.setItem('oci-pilot-token', token)
     else localStorage.removeItem('oci-pilot-token')
-  } catch {}
+  } catch {
+    /* storage unavailable (e.g. private mode): ignore */
+  }
 }
 
 /** Until this time, GET requests ask the server to skip its response cache. */

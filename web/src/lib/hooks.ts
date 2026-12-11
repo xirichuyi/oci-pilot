@@ -10,7 +10,6 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   const [error, setError] = useState<string | null>(null)
   const seq = useRef(0)
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const load = useCallback(async (silent = false) => {
     const id = ++seq.current
     if (!silent) setLoading(true)
@@ -25,6 +24,8 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
     } finally {
       if (id === seq.current) setLoading(false)
     }
+    // Callers pass their own dependency list for `fn`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
 
   // First load may use the server cache; any explicit reload (refresh button, after an action,
@@ -56,7 +57,9 @@ export function usePersistent<T>(key: string, initial: T) {
   useEffect(() => {
     try {
       localStorage.setItem(key, JSON.stringify(value))
-    } catch {}
+    } catch {
+    /* storage unavailable (e.g. private mode): ignore */
+  }
   }, [key, value])
   return [value, setValue] as const
 }
@@ -97,7 +100,7 @@ export function clearFanoutCache(prefix?: string) {
 export async function fanout<T>(
   accountIds: string[],
   fn: (accountId: string) => Promise<T[]>,
-  limit = 6,
+  limit = 3,
   onProgress?: (state: { rows: (T & { account_id: string })[]; errors: FanoutError[]; done: number; total: number }) => void,
 ): Promise<FanoutResult<T>> {
   const rows: (T & { account_id: string })[] = []
@@ -107,7 +110,10 @@ export async function fanout<T>(
   const total = accountIds.length
   const worker = async () => {
     while (next < accountIds.length) {
-      const id = accountIds[next++]
+      const i = next++
+      const id = accountIds[i]
+      // Spread account requests out so many tenancies don't hit the cloud API in the same instant.
+      if (i > 0) await new Promise((r) => setTimeout(r, 150 + Math.random() * 300))
       try {
         const list = await fn(id)
         for (const r of list) rows.push({ ...r, account_id: id })

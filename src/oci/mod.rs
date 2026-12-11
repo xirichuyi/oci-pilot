@@ -244,7 +244,7 @@ impl OciClient {
         let next_page = resp.headers().get("opc-next-page").and_then(|v| v.to_str().ok()).map(String::from);
         let ok = resp.status().is_success();
         let text = resp.text().await.unwrap_or_default();
-        let json = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::String(text));
+        let json = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
 
         Ok(OciResponse {
             status,

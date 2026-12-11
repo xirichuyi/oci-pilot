@@ -119,7 +119,7 @@ fn render_list_page(cache: &[Item], page: usize, failed: usize) -> (String, Valu
         };
         return (msg, json!([]));
     }
-    let total_pages = (cache.len() + TG_PAGE_SIZE - 1) / TG_PAGE_SIZE;
+    let total_pages = cache.len().div_ceil(TG_PAGE_SIZE);
     let p = page.min(total_pages.saturating_sub(1));
     let start = p * TG_PAGE_SIZE;
     let end = (start + TG_PAGE_SIZE).min(cache.len());
@@ -131,9 +131,8 @@ fn render_list_page(cache: &[Item], page: usize, failed: usize) -> (String, Valu
     let mut lines = vec![header];
     let mut kb = Vec::new();
     let mut row = Vec::new();
-    for idx0 in start..end {
+    for (idx0, it) in cache.iter().enumerate().take(end).skip(start) {
         let i = idx0 + 1;
-        let it = &cache[idx0];
         lines.push(format!(
             "{}. {} [{} · {}] {} · {}",
             i,

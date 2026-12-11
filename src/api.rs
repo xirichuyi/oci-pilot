@@ -353,8 +353,8 @@ async fn update_account(State(state): State<AppState>, Path(id): Path<String>, J
         acc.group = Some(g.trim().to_string()).filter(|s| !s.is_empty());
     }
     let mut health = None;
-    if let Some(p) = req.proxy {
-        if !p.contains("***") {
+    if let Some(p) = req.proxy
+        && !p.contains("***") {
             let p = p.trim().to_string();
             acc.proxy = Some(p.clone()).filter(|s| !s.is_empty());
             // Validate the proxy by probing through it before saving.
@@ -365,7 +365,6 @@ async fn update_account(State(state): State<AppState>, Path(id): Path<String>, J
             }
             health = Some(h);
         }
-    }
     let mut cfg = state.config.write().await;
     let slot = cfg.accounts.iter_mut().find(|a| a.id == id).ok_or_else(|| anyhow::anyhow!("Account not found"))?;
     *slot = acc.clone();
@@ -853,11 +852,10 @@ async fn list_security_lists(State(state): State<AppState>, Path(id): Path<Strin
             Err(e) => last_err = Some(e),
         }
     }
-    if out.is_empty() {
-        if let Some(e) = last_err {
+    if out.is_empty()
+        && let Some(e) = last_err {
             return Err(e.into());
         }
-    }
     Ok(Json(out))
 }
 
@@ -1048,11 +1046,10 @@ async fn list_boot_volumes(State(state): State<AppState>, Path(id): Path<String>
             Err(e) => last_err = Some(e),
         }
     }
-    if out.is_empty() {
-        if let Some(e) = last_err {
+    if out.is_empty()
+        && let Some(e) = last_err {
             return Err(e.into());
         }
-    }
     Ok(Json(out))
 }
 
@@ -1428,8 +1425,16 @@ async fn fleet_overview(State(state): State<AppState>) -> ApiResult<FleetOvervie
     let active_tasks = state.tasks.list().await.into_iter().filter(|t| t.status == "RUNNING").count();
 
     let mut set = JoinSet::new();
+    // At most 3 accounts at a time, each started after a random pause, so tenancies sharing this
+    // server's IP don't all call the cloud API in the same second.
+    let gate = Arc::new(tokio::sync::Semaphore::new(3));
     for (idx, acc) in accounts.into_iter().enumerate() {
+        let gate = gate.clone();
         set.spawn(async move {
+            let _permit = gate.acquire_owned().await;
+            if idx > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(rand::random_range(150..600))).await;
+            }
             let summary = acc.redacted();
             match OciClient::new(acc.clone()) {
                 Ok(client) => {
@@ -1910,7 +1915,7 @@ fn spawn_monitor(state: AppState) {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             ticks += 1;
             // Persist token last-used stamps every 10 minutes.
-            if ticks % 10 == 0 {
+            if ticks.is_multiple_of(10) {
                 let cfg = state.config.read().await;
                 let _ = save(&state, &cfg).await;
             }
@@ -1932,8 +1937,8 @@ fn spawn_monitor(state: AppState) {
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             for acc in accounts {
                 // Once-per-day alert for Trial accounts expiring within 3 days
-                if let Some(left) = acc.trial_days_left() {
-                    if left <= 3 && trial_alerted_day.get(&acc.id).map(|s| s.as_str()) != Some(today.as_str()) {
+                if let Some(left) = acc.trial_days_left()
+                    && left <= 3 && trial_alerted_day.get(&acc.id).map(|s| s.as_str()) != Some(today.as_str()) {
                         trial_alerted_day.insert(acc.id.clone(), today.clone());
                         alerts.push(format!(
                             "• ⏰ {} ({}) 30 天试用期剩余 {} 天，请及时清理非免费规格实例",
@@ -1942,7 +1947,8 @@ fn spawn_monitor(state: AppState) {
                             left
                         ));
                     }
-                }
+                // Space out accounts instead of probing them back to back.
+                tokio::time::sleep(std::time::Duration::from_millis(rand::random_range(1000..3000))).await;
                 let Ok(client) = OciClient::new(acc.clone()) else { continue };
                 let report = identity::health_check(&client).await;
                 state.health_history.record(&report).await;

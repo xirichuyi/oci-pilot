@@ -269,8 +269,7 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
     if let Ok(existing_v6) = client
         .get(&host, &format!("/20160918/ipv6?vnicId={}", vnic_id))
         .await
-    {
-        if let Some(ip) = existing_v6
+        && let Some(ip) = existing_v6
             .as_array()
             .and_then(|a| a.first())
             .and_then(|v| v.get("ipAddress"))
@@ -278,7 +277,6 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
         {
             return Ok(json!({ "ipv6": ip, "alreadyEnabled": true }));
         }
-    }
 
     // 1. Fetch Subnet & VCN
     let subnet = client
@@ -354,8 +352,8 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
     }
 
     // 4. Add ::/0 -> IGW route rule if missing
-    if let Some(rt_id) = subnet.get("routeTableId").and_then(Value::as_str) {
-        if let Ok(rt) = client
+    if let Some(rt_id) = subnet.get("routeTableId").and_then(Value::as_str)
+        && let Ok(rt) = client
             .get(&host, &format!("/20160918/routeTables/{}", rt_id))
             .await
         {
@@ -389,7 +387,6 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
                 }
             }
         }
-    }
 
     // 5. Add ::/0 allow rule on subnet's first security list if missing
     if let Some(sl_id) = subnet
@@ -397,8 +394,7 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
         .and_then(Value::as_array)
         .and_then(|a| a.first())
         .and_then(Value::as_str)
-    {
-        if let Ok(sl) = client
+        && let Ok(sl) = client
             .get(&host, &format!("/20160918/securityLists/{}", sl_id))
             .await
         {
@@ -438,7 +434,6 @@ pub async fn enable_ipv6_for_instance(client: &OciClient, instance_id: &str) -> 
                 )
                 .await;
         }
-    }
 
     // 6. Allocate IPv6 address on the VNIC
     let created = client

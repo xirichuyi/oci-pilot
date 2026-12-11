@@ -64,11 +64,10 @@ impl AccountConfig {
 
     pub fn effective_account_type(&self) -> Option<String> {
         let raw = self.account_type.as_deref()?;
-        if raw == "PAID" || raw == "TRIAL" {
-            if let Some(days) = self.age_days() {
+        if (raw == "PAID" || raw == "TRIAL")
+            && let Some(days) = self.age_days() {
                 return Some(if days < 30 { "TRIAL".into() } else { "PAYG".into() });
             }
-        }
         Some(raw.to_string())
     }
 
@@ -136,12 +135,11 @@ pub struct AccountSummary {
 
 /// Hide proxy credentials: socks5://user:pass@host:1080 -> socks5://user:***@host:1080
 pub fn redact_proxy(p: &str) -> String {
-    if let Some((scheme, rest)) = p.split_once("://") {
-        if let Some((cred, host)) = rest.rsplit_once('@') {
+    if let Some((scheme, rest)) = p.split_once("://")
+        && let Some((cred, host)) = rest.rsplit_once('@') {
             let user = cred.split(':').next().unwrap_or("");
             return format!("{}://{}:***@{}", scheme, user, host);
         }
-    }
     p.to_string()
 }
 

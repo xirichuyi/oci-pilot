@@ -115,7 +115,7 @@ pub async fn list_vnics(client: &OciClient, instance_id: &str) -> Result<Vec<Vni
                 .collect(),
         });
     }
-    out.sort_by(|a, b| b.is_primary.cmp(&a.is_primary));
+    out.sort_by_key(|v| std::cmp::Reverse(v.is_primary));
     Ok(out)
 }
 

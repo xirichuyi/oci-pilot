@@ -38,9 +38,9 @@ pub async fn list_reserved(client: &OciClient) -> Result<Vec<PublicIpInfo>> {
         }
         let private_ip_id = ip.get("privateIpId").and_then(Value::as_str).filter(|x| !x.is_empty()).map(String::from);
         let (mut inst_id, mut inst_name) = (None, None);
-        if let Some(pid) = &private_ip_id {
-            if let Ok(p) = client.get(&host, &format!("/20160918/privateIps/{}", pid)).await {
-                if let Some(vnic) = p.get("vnicId").and_then(Value::as_str) {
+        if let Some(pid) = &private_ip_id
+            && let Ok(p) = client.get(&host, &format!("/20160918/privateIps/{}", pid)).await
+                && let Some(vnic) = p.get("vnicId").and_then(Value::as_str) {
                     let atts = client
                         .get(&host, &format!("/20160918/vnicAttachments?compartmentId={}&vnicId={}", client.compartment_id(), vnic))
                         .await
@@ -57,8 +57,6 @@ pub async fn list_reserved(client: &OciClient) -> Result<Vec<PublicIpInfo>> {
                             .map(|i| s(&i, "displayName"));
                     }
                 }
-            }
-        }
         out.push(PublicIpInfo {
             id: s(&ip, "id"),
             ip_address: s(&ip, "ipAddress"),
@@ -149,8 +147,8 @@ pub async fn unassign_reserved(client: &OciClient, public_ip_id: &str, give_ephe
     let res = client
         .put(&host, &format!("/20160918/publicIps/{}", public_ip_id), &json!({ "privateIpId": "" }))
         .await?;
-    if give_ephemeral {
-        if let Some(pid) = prev_private.filter(|p| !p.is_empty()) {
+    if give_ephemeral
+        && let Some(pid) = prev_private.filter(|p| !p.is_empty()) {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let _ = client
                 .post(
@@ -160,7 +158,6 @@ pub async fn unassign_reserved(client: &OciClient, public_ip_id: &str, give_ephe
                 )
                 .await;
         }
-    }
     Ok(res)
 }
 

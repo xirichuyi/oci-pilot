@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { Download, KeyRound, Plus, RefreshCw, ShieldCheck, Smartphone, Trash2, Upload } from 'lucide-react'
+import { Download, KeyRound, Plus, RefreshCw, ShieldCheck, Smartphone, Upload } from 'lucide-react'
 import { api, BackupEnvelope } from '../api'
 import { useApp } from '../app/store'
 import { fmtAgo, fmtTime } from '../lib/format'

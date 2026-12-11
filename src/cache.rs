@@ -85,12 +85,11 @@ impl ApiCache {
     pub async fn get(&self, key: &str) -> Option<(String, u64)> {
         let now = now_sec();
         let map = self.entries.read().await;
-        if let Some(e) = map.get(key) {
-            if e.expires_at > now {
+        if let Some(e) = map.get(key)
+            && e.expires_at > now {
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 return Some((e.body.clone(), now.saturating_sub(e.stored_at)));
             }
-        }
         None
     }
 
@@ -252,12 +251,11 @@ fn strip_refresh_param(query: Option<&str>) -> (String, bool) {
         if part.is_empty() {
             continue;
         }
-        if let Some((k, v)) = part.split_once('=') {
-            if k == "refresh" && (v == "1" || v.eq_ignore_ascii_case("true")) {
+        if let Some((k, v)) = part.split_once('=')
+            && k == "refresh" && (v == "1" || v.eq_ignore_ascii_case("true")) {
                 bypass = true;
                 continue;
             }
-        }
         kept.push(part);
     }
     kept.sort();
@@ -294,8 +292,8 @@ pub async fn cache_middleware(State(state): State<AppState>, req: Request, next:
         format!("{}?{}", path, norm_q)
     };
 
-    if !bypass {
-        if let Some((body, age)) = state.cache.get(&key).await {
+    if !bypass
+        && let Some((body, age)) = state.cache.get(&key).await {
             let mut resp = Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "application/json")
@@ -306,7 +304,6 @@ pub async fn cache_middleware(State(state): State<AppState>, req: Request, next:
             let _ = resp.headers_mut();
             return resp;
         }
-    }
 
     state.cache.misses.fetch_add(1, Ordering::Relaxed);
     let resp = next.run(req).await;
@@ -328,11 +325,10 @@ pub async fn cache_middleware(State(state): State<AppState>, req: Request, next:
         }
     };
 
-    if bytes.len() <= MAX_CACHE_BODY_BYTES {
-        if let Ok(text) = std::str::from_utf8(&bytes) {
+    if bytes.len() <= MAX_CACHE_BODY_BYTES
+        && let Ok(text) = std::str::from_utf8(&bytes) {
             state.cache.put(key, text.to_string(), ttl).await;
         }
-    }
     parts.headers.insert(
         "x-cache",
         HeaderValue::from_static(if bypass { "BYPASS" } else { "MISS" }),

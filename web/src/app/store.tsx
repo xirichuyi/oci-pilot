@@ -62,7 +62,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#15181e' : '#ffffff')
     try {
       localStorage.setItem('oci-pilot-theme', t)
-    } catch {}
+    } catch {
+    /* storage unavailable (e.g. private mode): ignore */
+  }
     window.setTimeout(() => root.classList.remove('theme-anim'), 260)
     setThemeRaw(t)
   }, [])

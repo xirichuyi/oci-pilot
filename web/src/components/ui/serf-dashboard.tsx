@@ -832,6 +832,7 @@ function useTheme(): [Theme, (t: Theme) => void] {
     try {
       localStorage.setItem('serf-theme', t);
     } catch {
+      /* storage unavailable: ignore */
     }
     window.setTimeout(() => root.classList.remove('srf-theme-anim'), 350);
     setTheme(t);

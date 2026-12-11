@@ -149,8 +149,8 @@ impl Default for GrabberManager {
     fn default() -> Self {
         let store_path = crate::crypto::data_dir().join("jobs.json");
         let mut map = HashMap::new();
-        if let Ok(raw) = fs::read_to_string(&store_path) {
-            if let Ok(saved) = serde_json::from_str::<Vec<GrabJobView>>(&raw) {
+        if let Ok(raw) = fs::read_to_string(&store_path)
+            && let Ok(saved) = serde_json::from_str::<Vec<GrabJobView>>(&raw) {
                 for mut v in saved {
                     if v.status == "RUNNING" && v.request.is_none() {
                         v.status = "STOPPED".to_string();
@@ -161,7 +161,6 @@ impl Default for GrabberManager {
                     map.insert(v.id.clone(), GrabJobState { view: v, logs, handle: None });
                 }
             }
-        }
         Self { jobs: Arc::new(RwLock::new(map)), store_path }
     }
 }
@@ -292,11 +291,10 @@ impl GrabberManager {
     pub async fn delete_job(&self, job_id: &str) -> Result<()> {
         {
             let mut guard = self.jobs.write().await;
-            if let Some(mut job) = guard.remove(job_id) {
-                if let Some(h) = job.handle.take() {
+            if let Some(mut job) = guard.remove(job_id)
+                && let Some(h) = job.handle.take() {
                     h.abort();
                 }
-            }
         }
         self.persist().await;
         Ok(())
@@ -563,7 +561,7 @@ impl GrabberManager {
                                     let _ = notify::send_notification(&notify_cfg, "抢机任务失败", &format!("{}：HTTP {} {}", account.label(), status, msg)).await;
                                     return;
                                 }
-                                if attempt % 5 == 0 {
+                                if attempt.is_multiple_of(5) {
                                     me.persist().await;
                                 }
                                 wait

@@ -71,13 +71,12 @@ impl Default for TaskManager {
     fn default() -> Self {
         let path = crate::crypto::data_dir().join("tasks.json");
         let mut map = HashMap::new();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(list) = serde_json::from_str::<Vec<TaskView>>(&raw) {
+        if let Ok(raw) = fs::read_to_string(&path)
+            && let Ok(list) = serde_json::from_str::<Vec<TaskView>>(&raw) {
                 for v in list {
                     map.insert(v.id.clone(), Entry { view: v, handle: None });
                 }
             }
-        }
         Self { tasks: Arc::new(RwLock::new(map)), path }
     }
 }
@@ -139,11 +138,10 @@ impl TaskManager {
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
-        if let Some(mut e) = self.tasks.write().await.remove(id) {
-            if let Some(h) = e.handle.take() {
+        if let Some(mut e) = self.tasks.write().await.remove(id)
+            && let Some(h) = e.handle.take() {
                 h.abort();
             }
-        }
         self.persist().await;
         Ok(())
     }

@@ -345,8 +345,7 @@ pub async fn reinstall_instance_os(
                 ),
             )
             .await
-        {
-            if let Some(att_id) = atts
+            && let Some(att_id) = atts
                 .as_array()
                 .and_then(|a| {
                     a.iter()
@@ -359,7 +358,6 @@ pub async fn reinstall_instance_os(
                     .await;
                 tokio::time::sleep(std::time::Duration::from_secs(12)).await;
             }
-        }
 
         // Attach new boot volume & start
         let _ = client

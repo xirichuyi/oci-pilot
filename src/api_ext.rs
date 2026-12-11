@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 macro_rules! ensure {
     ($cond:expr, $($arg:tt)+) => {
-        if !$cond {
+        let ok: bool = $cond;
+        if !ok {
             return Err(ApiError(anyhow::anyhow!($($arg)+)));
         }
     };
@@ -110,11 +111,10 @@ where
             }
         }
     }
-    if !ok {
-        if let Some(e) = err {
+    if !ok
+        && let Some(e) = err {
             return Err(e);
         }
-    }
     Ok(all)
 }
 
