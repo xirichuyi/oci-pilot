@@ -37,6 +37,7 @@ function accountAge(iso?: string | null): string {
 
 export function AccountsPage({ route }: { route: Route }) {
   const app = useApp()
+  const lite = app.edition === 'lite'
   const toast = useToast()
   const now = useNow(15000)
   const q = route.query.get('q') ?? ''
@@ -231,7 +232,7 @@ export function AccountsPage({ route }: { route: Route }) {
     { label: '创建抢机任务', icon: Rocket, onSelect: () => setGrabIds([a.id]) },
     { label: '放通全部端口', icon: Shield, onSelect: () => setOpenPorts([a.id]) },
     { label: '探活', icon: Activity, onSelect: () => probe([a.id]) },
-    { label: '同步租户名与邮箱', icon: RefreshCw, onSelect: () => sync(a) },
+    ...(lite ? [] : [{ label: '同步租户名与邮箱', icon: RefreshCw, onSelect: () => sync(a) }]),
     'sep',
     { label: '移除账号', icon: Trash2, danger: true, onSelect: () => setRemove(a) },
   ]
@@ -480,9 +481,11 @@ export function AccountsPage({ route }: { route: Route }) {
               toolbar={
                 <>
                   <SearchInput value={q} onChange={(v) => setQuery({ q: v })} placeholder="租户、邮箱、区域、指纹…" width={220} />
-                  <button className="btn btn-sm" onClick={exportCsv} disabled={filtered.length === 0}>
-                    <Download /> 导出 CSV
-                  </button>
+                  {!lite && (
+                    <button className="btn btn-sm" onClick={exportCsv} disabled={filtered.length === 0}>
+                      <Download /> 导出 CSV
+                    </button>
+                  )}
                   <BulkBar count={selected.length} onClear={() => setSelected([])}>
                     <button
                       className="btn btn-sm"
@@ -493,18 +496,22 @@ export function AccountsPage({ route }: { route: Route }) {
                     >
                       <FolderTree /> 设分组
                     </button>
-                    <button
-                      className="btn btn-sm"
-                      onClick={() => {
-                        setProxyInput('')
-                        setProxyModal(selected)
-                      }}
-                    >
-                      <Globe /> 设代理
-                    </button>
-                    <button className="btn btn-sm" disabled={busy} onClick={() => doBatchSync(selected)}>
-                      <RefreshCw /> 同步
-                    </button>
+                    {!lite && (
+                      <>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setProxyInput('')
+                            setProxyModal(selected)
+                          }}
+                        >
+                          <Globe /> 设代理
+                        </button>
+                        <button className="btn btn-sm" disabled={busy} onClick={() => doBatchSync(selected)}>
+                          <RefreshCw /> 同步
+                        </button>
+                      </>
+                    )}
                     <button className="btn btn-sm" onClick={() => setGrabIds(selected)}>
                       <Rocket /> 抢机
                     </button>

@@ -13,6 +13,7 @@ import { Select } from '../ui/Select'
 export function SecurityPage() {
   const toast = useToast()
   const app = useApp()
+  const lite = app.edition === 'lite'
   const sec = useAsync(() => api.getSecurity(), [])
   const backups = useAsync(() => api.listBackups(), [])
   const s = sec.data
@@ -65,7 +66,7 @@ export function SecurityPage() {
 
   return (
     <>
-      <PageHeader icon={ShieldCheck} title="安全与备份" description="登录保护、外部 API 访问令牌、凭证加密与配置迁移。" />
+      <PageHeader icon={ShieldCheck} title="安全与备份" description={lite ? '登录保护、凭证加密、自动备份与配置迁移。' : '登录保护、外部 API 访问令牌、凭证加密与配置迁移。'} />
       {sec.error && <ErrorBanner error={sec.error} onRetry={() => sec.reload()} />}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Section
@@ -105,48 +106,53 @@ export function SecurityPage() {
               主密钥指纹 <span className="mono">{s?.master_key_fingerprint ?? '—'}</span>
               {s?.master_key_from_env && <span className="ml-2 text-ink-3">（来自环境变量）</span>}
             </span>
-            <button className="btn btn-sm" onClick={() => setRotateOpen(true)} disabled={!s || s.master_key_from_env}>
-              <RefreshCw /> 轮换主密钥
-            </button>
+            {!lite && (
+              <button className="btn btn-sm" onClick={() => setRotateOpen(true)} disabled={!s || s.master_key_from_env}>
+                <RefreshCw /> 轮换主密钥
+              </button>
+            )}
           </div>
         </Section>
 
-        <Section
-          title="API 访问令牌"
-          actions={
-            <button className="btn btn-sm btn-primary" onClick={() => setNewToken({ open: true, name: '' })} disabled={!s?.has_password}>
-              <Plus /> 新建令牌
-            </button>
-          }
-          pad={false}
-        >
-          <p className="border-b border-line px-4 py-2.5 text-[12px] text-ink-3">
-            供 n8n、青龙面板、Home Assistant 等外部程序调用本面板的 REST API。请求头带 <span className="mono">Authorization: Bearer 令牌</span>
-            即可，所有页面上的操作都有对应接口。{!s?.has_password && ' 面板未设置密码时接口无需令牌。'}
-          </p>
-          {apiTokens.length === 0 ? (
-            <p className="px-4 py-6 text-center text-ink-3">还没有令牌</p>
-          ) : (
-            <table className="tbl">
-              <tbody>
-                {apiTokens.map((t) => (
-                  <tr key={t.id}>
-                    <td>
-                      <span className="font-medium">{t.name}</span>
-                      <span className="mono ml-2 text-[12px] text-ink-3">{t.prefix}…</span>
-                    </td>
-                    <td className="text-[12px] text-ink-3">{t.last_used_at ? `最近使用 ${fmtAgo(t.last_used_at)}` : '从未使用'}</td>
-                    <td className="w-px text-right">
-                      <button className="btn btn-sm btn-danger-ghost" onClick={() => setRevoke({ id: t.id, name: t.name })}>
-                        吊销
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Section>
+        {/* Lite edition: external API tokens are for automation users. */}
+        {!lite && (
+          <Section
+            title="API 访问令牌"
+            actions={
+              <button className="btn btn-sm btn-primary" onClick={() => setNewToken({ open: true, name: '' })} disabled={!s?.has_password}>
+                <Plus /> 新建令牌
+              </button>
+            }
+            pad={false}
+          >
+            <p className="border-b border-line px-4 py-2.5 text-[12px] text-ink-3">
+              供 n8n、青龙面板、Home Assistant 等外部程序调用本面板的 REST API。请求头带 <span className="mono">Authorization: Bearer 令牌</span>
+              即可，所有页面上的操作都有对应接口。{!s?.has_password && ' 面板未设置密码时接口无需令牌。'}
+            </p>
+            {apiTokens.length === 0 ? (
+              <p className="px-4 py-6 text-center text-ink-3">还没有令牌</p>
+            ) : (
+              <table className="tbl">
+                <tbody>
+                  {apiTokens.map((t) => (
+                    <tr key={t.id}>
+                      <td>
+                        <span className="font-medium">{t.name}</span>
+                        <span className="mono ml-2 text-[12px] text-ink-3">{t.prefix}…</span>
+                      </td>
+                      <td className="text-[12px] text-ink-3">{t.last_used_at ? `最近使用 ${fmtAgo(t.last_used_at)}` : '从未使用'}</td>
+                      <td className="w-px text-right">
+                        <button className="btn btn-sm btn-danger-ghost" onClick={() => setRevoke({ id: t.id, name: t.name })}>
+                          吊销
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Section>
+        )}
 
         <Section
           title={`登录会话（${sessions.length}）`}

@@ -100,7 +100,21 @@
 
 ## 快速开始
 
-### 方式一：Docker 部署（推荐个人用户）
+### 方式一：一键安装（推荐个人用户）
+
+在一台 Linux 服务器（x86_64 或 ARM）上用 root 运行。没装 Docker 会自动安装，然后拉取镜像、启动，最后打印访问地址：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh | bash
+```
+
+- 默认安装到 `/opt/oci-pilot`、端口 `8088`、精简版。可以用环境变量修改：`OCI_PILOT_PORT=8090 OCI_PILOT_EDITION=full bash install.sh`。
+- 国内服务器安装 Docker 慢：加上 `OCI_PILOT_DOCKER_MIRROR=Aliyun`。
+- 升级：`curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh | bash -s -- upgrade`（升级前自动备份）。
+- 查看状态 / 卸载：把最后的 `upgrade` 换成 `status` / `uninstall`。卸载默认保留数据，加 `--purge` 才会删除（需要输入 yes 确认）。
+- 指定版本：`OCI_PILOT_IMAGE=ghcr.io/xirichuyi/oci-pilot:0.1.0`。
+
+### 方式二：Docker Compose 手动部署
 
 需要已安装 Docker 和 Docker Compose。镜像同时支持 x86_64（amd64）和 ARM（arm64），不用自己编译。
 
@@ -127,7 +141,7 @@ docker compose up -d
 
 两种模式只是菜单不同，后端功能完全一样，随时在「系统设置 → 界面模式」切换。Docker 默认精简版，直接运行二进制默认完整版（可用环境变量 `OCI_PILOT_EDITION=lite|full` 指定默认值）。
 
-### 方式二：从源码构建
+### 方式三：从源码构建
 
 #### 1. 构建前端与后端
 

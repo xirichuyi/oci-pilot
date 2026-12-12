@@ -15,7 +15,7 @@ import { VnicTab } from './VnicTab'
 type Tab = 'info' | 'monitor' | 'network' | 'vnics' | 'connect'
 
 export function InstanceDetail({ accountId, instanceId }: { accountId: string; instanceId: string }) {
-  const { accounts } = useApp()
+  const { accounts, edition } = useApp()
   const acc = accounts.find((a) => a.id === accountId)
   const [tab, setTab] = useState<Tab>('info')
 
@@ -124,7 +124,7 @@ export function InstanceDetail({ accountId, instanceId }: { accountId: string; i
           { id: 'info', label: '实例信息' },
           { id: 'monitor', label: '监控' },
           { id: 'network', label: '网络' },
-          { id: 'vnics', label: '网卡与 IP' },
+          ...(edition === 'full' ? [{ id: 'vnics' as Tab, label: '网卡与 IP' }] : []),
           { id: 'connect', label: '连接' },
         ]}
       />

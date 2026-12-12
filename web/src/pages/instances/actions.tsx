@@ -8,6 +8,7 @@ import { ConfirmDialog, Dialog } from '../../ui/overlay'
 import { Field } from '../../ui/bits'
 import { useToast } from '../../ui/toast'
 import { useExtraActions } from './actions2'
+import { useApp } from '../../app/store'
 import { Select } from '../../ui/Select'
 
 export const instPath = (i: { account_id: string; id: string }) =>
@@ -22,6 +23,8 @@ const POWER_LABEL: Record<string, string> = { START: '启动', SOFTSTOP: '停止
  * after anything that alters instance state so the caller can refresh.
  */
 export function useInstanceActions(onChanged: (silent?: boolean) => void) {
+  const { edition } = useApp()
+  const full = edition === 'full'
   const toast = useToast()
   const [busy, setBusy] = useState<Set<string>>(new Set())
 
@@ -176,15 +179,15 @@ export function useInstanceActions(onChanged: (silent?: boolean) => void) {
       { label: '强制重启', icon: Zap, disabled: b || !running, onSelect: () => setPowerConfirm({ list: [inst], action: 'RESET' }) },
       { section: '网络' },
       { label: '更换公网 IP', icon: RotateCw, disabled: b, onSelect: () => changeIp(inst) },
-      { label: '定向刷 IP（按网段）', icon: Crosshair, disabled: b, onSelect: () => openHunt(inst) },
+      ...(full ? [{ label: '定向刷 IP（按网段）', icon: Crosshair, disabled: b, onSelect: () => openHunt(inst) }] : []),
       { label: '绑定保留 IP', icon: Link2, disabled: b, onSelect: () => openBind(inst) },
       { label: inst.ipv6 ? '已开通 IPv6' : '开通 IPv6', icon: Globe, disabled: b || Boolean(inst.ipv6), onSelect: () => enableIpv6(inst) },
       { label: '复制 SSH 命令', icon: Copy, disabled: !inst.public_ip, onSelect: () => copyText(sshCmd(inst)).then(() => toast(`已复制：${sshCmd(inst)}`)) },
       { section: '维护' },
       { label: '调整配置', icon: Sliders, disabled: b || !inst.shape.includes('Flex'), hint: inst.shape.includes('Flex') ? undefined : '仅 Flex 规格可调整', onSelect: () => openResize(inst) },
       { label: '重装系统（保留 IP）', icon: RotateCcw, disabled: b, onSelect: () => openReinstall(inst) },
-      { label: '串口控制台', icon: Terminal, disabled: b, onSelect: () => openConsole(inst) },
-      ...extra.items(inst, b),
+      // Lite edition: the advanced maintenance tools stay out of the menu.
+      ...(full ? [{ label: '串口控制台', icon: Terminal, disabled: b, onSelect: () => openConsole(inst) }, ...extra.items(inst, b)] : []),
       'sep',
       { label: '终止实例', icon: Trash2, danger: true, disabled: b, onSelect: () => openTerminate(inst) },
     )
