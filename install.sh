@@ -272,7 +272,11 @@ upgrade_core() {
   if wait_ready "$new"; then
     after="$(panel_version)"
     [ -n "$running" ] && $SUDO docker rmi "$running" >/dev/null 2>&1 || true
-    RESULT_MSG="已升级：v${before:-?} → v${after:-?}"
+    if [ -n "$before" ] && [ "$before" = "$after" ]; then
+      RESULT_MSG="已更新到 v${after} 的最新构建"
+    else
+      RESULT_MSG="已升级：v${before:-?} → v${after:-?}"
+    fi
     return 0
   fi
   if [ -n "$running" ]; then
@@ -383,7 +387,8 @@ do_status() {
   echo
   local ver
   ver="$(panel_version)"
-  echo "面板版本：${ver:+v$ver}${ver:-未运行}    镜像：$(image_of_compose)"
+  [ -n "$ver" ] && ver="v$ver" || ver="未运行"
+  echo "面板版本：$ver    镜像：$(image_of_compose)"
   if [ -f "$UPD/state.json" ] && has_systemd; then
     echo "升级助手：已安装    自动升级：$(auto_enabled && echo 开启（每天 04:00–05:00） || echo 关闭)"
     echo "上次运行：$(json_get "$UPD/state.json" last_run)  $(json_get "$UPD/state.json" message)"
