@@ -100,7 +100,36 @@
 
 ## 快速开始
 
-### 1. 构建前端与后端
+### 方式一：Docker 部署（推荐个人用户）
+
+需要已安装 Docker 和 Docker Compose。镜像同时支持 x86_64（amd64）和 ARM（arm64），不用自己编译。
+
+```bash
+mkdir oci-pilot && cd oci-pilot
+curl -fsSLO https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/docker-compose.yml
+docker compose up -d
+```
+
+浏览器打开 `http://服务器IP:8088`，首次进入设置登录密码，然后在「租户账号 → 导入账号」导入。
+
+- **数据**全部在当前目录的 `./data`（账号配置、主密钥、任务、每日备份），迁移或备份时整个目录一起拷走。
+- **升级**：`docker compose pull && docker compose up -d`。
+- **忘记密码**：`docker compose exec oci-pilot oci-pilot reset-password`。
+- **立即备份**：`docker compose exec oci-pilot oci-pilot backup`。
+- **默认是精简版**（见下文「界面模式」），在「系统设置 → 界面模式」或 compose 里的 `OCI_PILOT_EDITION` 改成完整版。
+- **想从源码构建镜像**：克隆仓库后把 `docker-compose.yml` 里的 `image:` 换成 `build: .`，再 `docker compose up -d --build`。编译 Rust 至少需要 2 GB 内存，小内存 VPS 建议直接用预构建镜像。
+- 没有域名时，可以打开 compose 里注释掉的 `tunnel` 服务，用 Cloudflare 临时隧道拿到一个 https 地址。
+
+### 界面模式：精简版 / 完整版
+
+- **精简版**：只保留日常用得到的菜单：概览、实例、抢机、安全列表、保留 IP、引导卷、流量、账号、通知、安全与系统设置。适合个人用户。
+- **完整版**：另外还有后台任务、自定义镜像、网络安全组、定向刷 IP、块存储、卷备份、对象存储、动态域名、工作流、服务限额、审计日志。
+
+两种模式只是菜单不同，后端功能完全一样，随时在「系统设置 → 界面模式」切换。Docker 默认精简版，直接运行二进制默认完整版（可用环境变量 `OCI_PILOT_EDITION=lite|full` 指定默认值）。
+
+### 方式二：从源码构建
+
+#### 1. 构建前端与后端
 
 ```bash
 # 构建 React 前端
@@ -110,7 +139,7 @@ cd web && npm install && npm run build && cd ..
 cargo build --release
 ```
 
-### 2. 启动 Web 控制面板 + API 服务
+#### 2. 启动 Web 控制面板 + API 服务
 
 ```bash
 ./target/release/oci-pilot serve --host 0.0.0.0 --port 8088
@@ -118,7 +147,7 @@ cargo build --release
 
 浏览器访问 `http://<你的服务器IP>:8088`，在 **身份与安全 → 租户账号** 中点击「导入账号」：可以用「从控制台快捷导入」一键完成，也可以粘贴 OCI 配置与私钥 PEM。导入后自动同步租户名、邮箱、注册时间与区域。
 
-### 3. systemd 常驻服务示例
+#### 3. systemd 常驻服务示例
 
 ```ini
 [Unit]
@@ -136,7 +165,7 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-### 4. 忘记密码 / 备份
+#### 4. 忘记密码 / 备份
 
 ```bash
 # 清除面板密码和两步验证、注销所有浏览器；运行中的服务 1 分钟内生效，之后打开面板重新设置密码
@@ -150,7 +179,7 @@ oci-pilot backup
 
 只在本机使用、确定不需要登录时，可以设置环境变量 `OCI_PILOT_NO_AUTH=1` 跳过首次设置密码。
 
-### 5. 开发
+#### 5. 开发
 
 ```bash
 cd web
@@ -161,7 +190,7 @@ npm run build   # 类型检查 + 构建到 web/dist（后端直接托管 web/dis
 cargo clippy && cargo test
 ```
 
-### 6. CLI 命令行用法
+#### 6. CLI 命令行用法
 
 ```bash
 # 导入账号

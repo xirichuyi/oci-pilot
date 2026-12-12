@@ -1179,9 +1179,16 @@ async fn test_notify(State(state): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "results": results })))
 }
 
+/// The UI edition in effect: the panel setting, else OCI_PILOT_EDITION (Docker defaults to lite), else full.
+fn effective_edition(cfg: &AppConfig) -> &'static str {
+    let v = cfg.edition.clone().or_else(|| std::env::var("OCI_PILOT_EDITION").ok()).unwrap_or_default();
+    if v.trim().eq_ignore_ascii_case("lite") { "lite" } else { "full" }
+}
+
 fn system_settings_json(cfg: &AppConfig) -> Value {
     json!({
         "monitor_interval_min": cfg.monitor_interval_min,
+        "edition": effective_edition(cfg),
         "has_panel_password": !cfg.panel_password.trim().is_empty() || env_password().is_some(),
         "password_from_env": env_password().is_some(),
         "watch": {
@@ -1206,12 +1213,17 @@ struct UpdateSystemSettingsReq {
     monitor_interval_min: Option<u64>,
     panel_password: Option<String>,
     watch: Option<WatchReq>,
+    edition: Option<String>,
 }
 
 async fn update_system_settings(State(state): State<AppState>, Json(req): Json<UpdateSystemSettingsReq>) -> ApiResult<Value> {
     let mut cfg = state.config.write().await;
     if let Some(m) = req.monitor_interval_min {
         cfg.monitor_interval_min = m;
+    }
+    if let Some(e) = req.edition {
+        ensure!(e == "lite" || e == "full", "界面模式只能是 lite 或 full");
+        cfg.edition = Some(e);
     }
     if let Some(w) = req.watch {
         cfg.watch.alert_unexpected_stop = w.alert_unexpected_stop;

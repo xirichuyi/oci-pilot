@@ -1,6 +1,6 @@
 # Rust
 /target/
-Cargo.lock
+# Cargo.lock is committed: reproducible binary / Docker builds
 
 # Frontend
 /web/node_modules/

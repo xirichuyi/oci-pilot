@@ -1,0 +1,12 @@
+target
+data
+web/node_modules
+web/dist
+.git
+.github
+docs
+screenshots
+*.pem
+*.key
+.env
+.env.*

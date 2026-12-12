@@ -16,6 +16,9 @@ interface AppState {
   setScope: (id: string) => void
   scopedIds: string[]
   groups: { name: string; count: number }[]
+  /** 'lite' hides advanced menus (setting in 系统设置; Docker defaults to lite) */
+  edition: 'full' | 'lite'
+  setEdition: (e: 'full' | 'lite') => Promise<void>
 
   health: Record<string, HealthReport>
   mergeHealth: (reports: HealthReport[]) => void
@@ -152,6 +155,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return accounts.some((a) => a.id === scope) ? [scope] : []
   }, [scope, accounts])
 
+  const [edition, setEditionState] = useState<'full' | 'lite'>('full')
+  useEffect(() => {
+    api
+      .getSystemSettings()
+      .then((s) => setEditionState(s.edition === 'lite' ? 'lite' : 'full'))
+      .catch(() => {})
+  }, [])
+  const setEdition = useCallback(async (e: 'full' | 'lite') => {
+    await api.updateSystemSettings({ edition: e })
+    setEditionState(e)
+  }, [])
+
   // A scope that points at a deleted account or an emptied group falls back to all accounts.
   useEffect(() => {
     if (accountsLoaded && scope !== 'ALL' && scopedIds.length === 0) setScopeRaw('ALL')
@@ -166,6 +181,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScope: setScopeRaw,
     scopedIds,
     groups,
+    edition,
+    setEdition,
     health,
     mergeHealth,
     fleet,

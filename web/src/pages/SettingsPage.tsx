@@ -304,6 +304,34 @@ export function SystemPage() {
           )}
         </Section>
 
+        <Section title="界面模式">
+          <p className="mb-3 text-[12px] text-ink-3">
+            精简版只保留日常用得到的菜单：概览、实例、抢机、安全列表、保留 IP、引导卷、流量、账号与设置。其余功能没有删除，切回完整版即可使用。
+          </p>
+          <div className="grid grid-cols-2 gap-2 sm:max-w-md">
+            {(
+              [
+                ['lite', '精简版', '个人使用，菜单少、上手快'],
+                ['full', '完整版', '全部功能：刷 IP、工作流、对象存储、审计…'],
+              ] as const
+            ).map(([id, label, sub]) => (
+              <button
+                key={id}
+                className={`flex flex-col justify-start rounded-[10px] border px-3 py-2.5 text-left ${app.edition === id ? 'border-accent bg-accent-soft' : 'border-line hover:border-line-strong'}`}
+                onClick={() =>
+                  app
+                    .setEdition(id)
+                    .then(() => toast(`已切换到${label}`))
+                    .catch((e) => toast(errMsg(e), { isErr: true }))
+                }
+              >
+                <span className="block text-[13px] font-medium">{label}</span>
+                <span className="block text-[11.5px] text-ink-3">{sub}</span>
+              </button>
+            ))}
+          </div>
+        </Section>
+
         <Section title="外观">
           <div className="grid grid-cols-3 gap-2 sm:max-w-md">
             {(

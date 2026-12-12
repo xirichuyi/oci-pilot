@@ -31,7 +31,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const commands = useMemo<Cmd[]>(() => {
     const out: Cmd[] = []
-    for (const n of ALL_NAV)
+    for (const n of ALL_NAV.filter((n) => app.edition === 'full' || n.lite))
       out.push({ id: `nav:${n.path}`, group: '前往', label: n.label, sub: n.desc, icon: n.icon, keywords: `${n.label} ${n.group ?? ''} ${n.desc}`, run: () => navigate(n.path) })
     out.push(
       { id: 'act:grab', group: '操作', label: '创建抢机任务', icon: Rocket, keywords: 'create grab 抢机 新建 arm', run: () => navigate('/compute/grabber?create=1') },

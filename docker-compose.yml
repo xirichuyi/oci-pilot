@@ -1,0 +1,29 @@
+# OCI Pilot — Docker 部署
+#   docker compose up -d            # 首次启动后浏览器打开 http://服务器IP:8088 设置登录密码
+#   docker compose logs -f          # 查看日志
+#   docker compose pull && docker compose up -d   # 升级到最新镜像
+#
+# 所有数据（账号配置、主密钥、任务、每日备份）都在 ./data，备份或迁移时整个目录一起拷走。
+services:
+  oci-pilot:
+    image: ghcr.io/xirichuyi/oci-pilot:latest
+    # 想自己从源码构建：注释掉上面的 image，打开下面一行，然后 docker compose up -d --build
+    # build: .
+    container_name: oci-pilot
+    restart: unless-stopped
+    init: true
+    ports:
+      - "8088:8088"            # 只想本机访问（配合反向代理）：改成 "127.0.0.1:8088:8088"
+    volumes:
+      - ./data:/app/data
+    environment:
+      OCI_PILOT_EDITION: lite  # lite = 精简版（个人使用）；full = 完整版。也可以在「系统设置 → 界面模式」里切换
+      TZ: Asia/Shanghai
+      # OCI_PILOT_PASSWORD: ""  # 可选：用环境变量固定面板密码，不在网页里设置
+
+  # 可选：没有域名时用 Cloudflare 临时隧道获得一个 https 地址（地址在 `docker compose logs tunnel` 里）
+  # tunnel:
+  #   image: cloudflare/cloudflared:latest
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate --url http://oci-pilot:8088
+  #   depends_on: [oci-pilot]

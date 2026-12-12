@@ -170,6 +170,8 @@ export interface LocalBackup {
 
 export interface SystemSettings {
   monitor_interval_min: number
+  /** lite = fewer menus for individual users; full = everything */
+  edition?: 'full' | 'lite'
   has_panel_password: boolean
   password_from_env: boolean
   watch: { alert_unexpected_stop: boolean; auto_restart: boolean }
@@ -552,7 +554,7 @@ export const api = {
   updateNotify: (cfg: NotifyConfig) => req<NotifyConfig>('/notify', put(cfg)),
   testNotify: () => req<{ results: string[] }>('/notify/test', post()),
   getSystemSettings: () => req<SystemSettings>('/settings/system'),
-  updateSystemSettings: (payload: { monitor_interval_min?: number; panel_password?: string; watch?: SystemSettings['watch'] }) =>
+  updateSystemSettings: (payload: { monitor_interval_min?: number; panel_password?: string; watch?: SystemSettings['watch']; edition?: 'full' | 'lite' }) =>
     req<SystemSettings>('/settings/system', put(payload)),
   getSecurity: () => req<SecuritySettings>('/settings/security'),
   totpSetup: () => req<{ secret: string; uri: string }>('/settings/security/totp/setup', post()),

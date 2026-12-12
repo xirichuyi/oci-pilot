@@ -231,6 +231,9 @@ pub struct AppConfig {
     pub notify: NotifyConfig,
     #[serde(default)]
     pub monitor_interval_min: u64,
+    /// UI edition: "full" or "lite" (fewer menus for individual users). None = OCI_PILOT_EDITION or full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
     /// pbkdf2 hash (legacy plaintext is migrated on load)
     #[serde(default)]
     pub panel_password: String,

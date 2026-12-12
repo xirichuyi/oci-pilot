@@ -46,15 +46,17 @@ export interface NavItem {
   path: string
   icon: LucideIcon
   desc: string
+  /** shown in the lite edition */
+  lite?: boolean
 }
 
 export const NAV: { group: string | null; items: NavItem[] }[] = [
-  { group: null, items: [{ label: '概览', path: '/', icon: LayoutDashboard, desc: '全部账号的健康、额度与任务一览' }] },
+  { group: null, items: [{ label: '概览', lite: true, path: '/', icon: LayoutDashboard, desc: '全部账号的健康、额度与任务一览' }] },
   {
     group: '计算',
     items: [
-      { label: '实例', path: '/compute/instances', icon: Server, desc: '跨账号、跨区域实例列表，创建、电源、换 IP、重装' },
-      { label: '抢机任务', path: '/compute/grabber', icon: Rocket, desc: '多可用域轮询、规格降级、限流退避的后台抢机' },
+      { label: '实例', lite: true, path: '/compute/instances', icon: Server, desc: '跨账号、跨区域实例列表，创建、电源、换 IP、重装' },
+      { label: '抢机任务', lite: true, path: '/compute/grabber', icon: Rocket, desc: '多可用域轮询、规格降级、限流退避的后台抢机' },
       { label: '后台任务', path: '/compute/tasks', icon: ListChecks, desc: '刷 IP、救援模式等长时间运行的任务' },
       { label: '自定义镜像', path: '/storage/images', icon: Image, desc: '从实例制作镜像，用于创建或重装' },
     ],
@@ -62,16 +64,16 @@ export const NAV: { group: string | null; items: NavItem[] }[] = [
   {
     group: '网络',
     items: [
-      { label: '安全列表', path: '/network/security-lists', icon: ShieldCheck, desc: '入站/出站规则编辑、端口模板、VCN 初始化' },
+      { label: '安全列表', lite: true, path: '/network/security-lists', icon: ShieldCheck, desc: '入站/出站规则编辑、端口模板、VCN 初始化' },
       { label: '网络安全组', path: '/network/nsgs', icon: ShieldHalf, desc: '按网卡生效的防火墙规则' },
-      { label: '保留公网 IP', path: '/network/reserved-ips', icon: Globe, desc: '静态 IP 池，在实例之间随时换绑' },
+      { label: '保留公网 IP', lite: true, path: '/network/reserved-ips', icon: Globe, desc: '静态 IP 池，在实例之间随时换绑' },
       { label: '定向刷 IP', path: '/network/ip-hunt', icon: Crosshair, desc: '循环更换公网 IP 直到命中目标网段' },
     ],
   },
   {
     group: '存储',
     items: [
-      { label: '引导卷', path: '/storage/boot-volumes', icon: HardDrive, desc: '扩容、快照备份、清理孤立卷' },
+      { label: '引导卷', lite: true, path: '/storage/boot-volumes', icon: HardDrive, desc: '扩容、快照备份、清理孤立卷' },
       { label: '块存储卷', path: '/storage/block-volumes', icon: Database, desc: '数据盘创建、挂载、扩容' },
       { label: '备份', path: '/storage/backups', icon: Archive, desc: '卷备份、恢复与定时快照' },
       { label: '对象存储', path: '/storage/buckets', icon: Package, desc: '存储桶、文件管理、分享链接、生命周期' },
@@ -80,7 +82,7 @@ export const NAV: { group: string | null; items: NavItem[] }[] = [
   {
     group: '监控与自动化',
     items: [
-      { label: '流量', path: '/monitoring/traffic', icon: Activity, desc: '本月出站流量与超限熔断' },
+      { label: '流量', lite: true, path: '/monitoring/traffic', icon: Activity, desc: '本月出站流量与超限熔断' },
       { label: '动态域名', path: '/automation/ddns', icon: Globe2, desc: 'IP 变化后自动更新 Cloudflare / 阿里云 / DNSPod / Namecheap' },
       { label: '工作流', path: '/automation/workflows', icon: Workflow, desc: '触发条件 + 动作的自动化规则' },
     ],
@@ -92,18 +94,24 @@ export const NAV: { group: string | null; items: NavItem[] }[] = [
       { label: '审计日志', path: '/governance/audit', icon: ScrollText, desc: '租户内的写操作记录，排查非授权访问' },
     ],
   },
-  { group: '身份与安全', items: [{ label: '租户账号', path: '/identity/accounts', icon: Users, desc: '导入账号、代理、探活、API 密钥审计' }] },
+  { group: '身份与安全', items: [{ label: '租户账号', lite: true, path: '/identity/accounts', icon: Users, desc: '导入账号、代理、探活、API 密钥审计' }] },
   {
     group: '系统',
     items: [
-      { label: '通知', path: '/settings/notifications', icon: Bell, desc: 'Telegram、Bark、钉钉、飞书、企业微信等推送' },
-      { label: '安全与备份', path: '/settings/security', icon: KeyRound, desc: '两步验证、API 令牌、加密备份、主密钥' },
-      { label: '系统设置', path: '/settings/system', icon: Settings, desc: '定时巡检、实例保活、面板密码、外观' },
+      { label: '通知', lite: true, path: '/settings/notifications', icon: Bell, desc: 'Telegram、Bark、钉钉、飞书、企业微信等推送' },
+      { label: '安全与备份', lite: true, path: '/settings/security', icon: KeyRound, desc: '两步验证、API 令牌、加密备份、主密钥' },
+      { label: '系统设置', lite: true, path: '/settings/system', icon: Settings, desc: '定时巡检、实例保活、面板密码、外观' },
     ],
   },
 ]
 
 export const ALL_NAV = NAV.flatMap((g) => g.items.map((i) => ({ ...i, group: g.group })))
+
+/** Menu for the current edition: lite keeps the everyday pages; every page stays reachable by URL. */
+export function navFor(edition: 'full' | 'lite') {
+  if (edition === 'full') return NAV
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => i.lite) })).filter((g) => g.items.length > 0)
+}
 
 export function matchNav(path: string) {
   if (path === '/') return ALL_NAV[0]
@@ -125,7 +133,7 @@ function healthTone(s?: string) {
 }
 
 function Sidebar({ route, collapsed, onNavigate }: { route: Route; collapsed: boolean; onNavigate?: () => void }) {
-  const { fleet } = useApp()
+  const { fleet, edition } = useApp()
   const active = matchNav(route.path)
   const badges: Record<string, { n: number; tone: string } | undefined> = {
     '/compute/grabber': fleet?.summary.active_grab_jobs ? { n: fleet.summary.active_grab_jobs, tone: 'bg-accent-soft text-accent' } : undefined,
@@ -145,13 +153,13 @@ function Sidebar({ route, collapsed, onNavigate }: { route: Route; collapsed: bo
         {!collapsed && (
           <span className="min-w-0">
             <span className="font-display block text-[18px] font-bold leading-tight">OCI Pilot</span>
-            <span className="block text-[11px] leading-tight text-ink-3">云资源控制台</span>
+            <span className="block text-[11px] leading-tight text-ink-3">云资源控制台{edition === 'lite' ? ' · 精简版' : ''}</span>
           </span>
         )}
       </a>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
-        {NAV.map((g, gi) => (
+        {navFor(edition).map((g, gi) => (
           <div key={gi} className={gi ? 'mt-4' : ''}>
             {g.group &&
               (collapsed ? (
