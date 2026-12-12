@@ -383,7 +383,7 @@ do_upgrade() {
 
 do_status() {
   need_installed
-  compose ps
+  compose ps || warn "无法获取容器状态（Docker 是否在运行？systemctl status docker）"
   echo
   local ver
   ver="$(panel_version)"
