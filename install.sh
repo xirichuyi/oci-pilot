@@ -9,6 +9,7 @@
 # 可选环境变量：
 #   OCI_PILOT_DIR=/opt/oci-pilot       安装目录（数据在 <目录>/data）
 #   OCI_PILOT_PORT=8088                面板端口
+#   OCI_PILOT_BIND=0.0.0.0             监听地址；只给本机反向代理用时设为 127.0.0.1
 #   OCI_PILOT_EDITION=lite             lite 精简版 / full 完整版
 #   OCI_PILOT_IMAGE=ghcr.io/xirichuyi/oci-pilot:latest
 #   OCI_PILOT_DOCKER_MIRROR=Aliyun     国内服务器安装 Docker 时使用的镜像源（Aliyun / AzureChinaCloud）
@@ -16,6 +17,7 @@ set -euo pipefail
 
 DIR="${OCI_PILOT_DIR:-/opt/oci-pilot}"
 PORT="${OCI_PILOT_PORT:-8088}"
+BIND="${OCI_PILOT_BIND:-0.0.0.0}"
 EDITION="${OCI_PILOT_EDITION:-lite}"
 IMAGE="${OCI_PILOT_IMAGE:-ghcr.io/xirichuyi/oci-pilot:latest}"
 MIRROR="${OCI_PILOT_DOCKER_MIRROR:-}"
@@ -41,6 +43,7 @@ check_platform() {
   esac
   case "$PORT" in ''|*[!0-9]*) die "OCI_PILOT_PORT 必须是数字" ;; esac
   case "$EDITION" in lite|full) ;; *) die "OCI_PILOT_EDITION 只能是 lite 或 full" ;; esac
+  case "$BIND" in *[!0-9.]*|'') die "OCI_PILOT_BIND 必须是 IPv4 地址，例如 0.0.0.0 或 127.0.0.1" ;; esac
 }
 
 ensure_docker() {
@@ -94,7 +97,7 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "$PORT:8088"
+      - "$BIND:$PORT:8088"
     volumes:
       - ./data:/app/data
     environment:
@@ -119,6 +122,13 @@ wait_ready() {
 
 print_access() {
   local ip
+  if [ "$BIND" = "127.0.0.1" ]; then
+    echo
+    printf '\033[1;32m安装完成！\033[0m 面板只监听本机：\033[1mhttp://127.0.0.1:%s\033[0m\n' "$PORT"
+    echo "  - 通过反向代理（Caddy / Nginx / Cloudflare Tunnel）或 SSH 隧道访问：ssh -L $PORT:127.0.0.1:$PORT 用户@服务器"
+    echo "  - 首次打开先设置登录密码；数据目录：$DIR/data"
+    return
+  fi
   ip="$(curl -fsS4 -m 5 https://api.ipify.org 2>/dev/null || true)"
   [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   [ -n "$ip" ] || ip="服务器IP"

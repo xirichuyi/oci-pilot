@@ -108,7 +108,7 @@
 curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh | bash
 ```
 
-- 默认安装到 `/opt/oci-pilot`、端口 `8088`、精简版。可以用环境变量修改：`OCI_PILOT_PORT=8090 OCI_PILOT_EDITION=full bash install.sh`。
+- 默认安装到 `/opt/oci-pilot`、端口 `8088`、精简版。可以用环境变量修改：`OCI_PILOT_PORT=8090 OCI_PILOT_EDITION=full bash install.sh`；只给本机反向代理用时加 `OCI_PILOT_BIND=127.0.0.1`，端口不会暴露到公网（注意 Docker 映射的端口不受 ufw 防火墙管控）。
 - 国内服务器安装 Docker 慢：加上 `OCI_PILOT_DOCKER_MIRROR=Aliyun`。
 - 升级：`curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh | bash -s -- upgrade`（升级前自动备份）。
 - 查看状态 / 卸载：把最后的 `upgrade` 换成 `status` / `uninstall`。卸载默认保留数据，加 `--purge` 才会删除（需要输入 yes 确认）。
