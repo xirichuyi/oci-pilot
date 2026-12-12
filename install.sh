@@ -21,6 +21,11 @@
 set -euo pipefail
 
 DIR="${OCI_PILOT_DIR:-/opt/oci-pilot}"
+# Run as <dir>/oci-pilot.sh: that copy manages the install it sits in.
+if [ -z "${OCI_PILOT_DIR:-}" ] && [ -f "${BASH_SOURCE[0]:-}" ] && [ "$(basename "${BASH_SOURCE[0]}")" = "oci-pilot.sh" ]; then
+  _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [ -f "$_self_dir/docker-compose.yml" ] && DIR="$_self_dir"
+fi
 PORT="${OCI_PILOT_PORT:-8088}"
 BIND="${OCI_PILOT_BIND:-0.0.0.0}"
 EDITION="${OCI_PILOT_EDITION:-lite}"
@@ -376,7 +381,9 @@ do_status() {
   need_installed
   compose ps
   echo
-  echo "面板版本：v$(panel_version || echo '?')    镜像：$(image_of_compose)"
+  local ver
+  ver="$(panel_version)"
+  echo "面板版本：${ver:+v$ver}${ver:-未运行}    镜像：$(image_of_compose)"
   if [ -f "$UPD/state.json" ] && has_systemd; then
     echo "升级助手：已安装    自动升级：$(auto_enabled && echo 开启（每天 04:00–05:00） || echo 关闭)"
     echo "上次运行：$(json_get "$UPD/state.json" last_run)  $(json_get "$UPD/state.json" message)"
