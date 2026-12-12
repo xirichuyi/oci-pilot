@@ -9,6 +9,7 @@ mod crypto;
 mod ddns;
 mod health_history;
 mod tgbot;
+mod updater;
 mod tasks;
 mod grabber;
 mod notify;

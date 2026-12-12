@@ -19,6 +19,9 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && cargo build --release --locked \
     && rm -rf src
 COPY src ./src
+# Commit shown in「版本与更新」; declared late so it doesn't invalidate the dependency layer.
+ARG OCI_PILOT_BUILD=""
+ENV OCI_PILOT_BUILD=${OCI_PILOT_BUILD}
 RUN touch src/main.rs && cargo build --release --locked
 
 # ---------- 3. runtime ----------
@@ -32,6 +35,7 @@ COPY --from=web /src/web/dist ./web/dist
 
 # All state (config, master key, jobs, daily backups) lives in /app/data — mount it.
 ENV OCI_PILOT_DATA=/app/data \
+    OCI_PILOT_DEPLOY=docker \
     OCI_PILOT_EDITION=lite \
     TZ=Asia/Shanghai \
     RUST_LOG=oci_pilot=info

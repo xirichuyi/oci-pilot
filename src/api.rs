@@ -157,6 +157,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/settings/security/tokens/{token_id}", delete(revoke_token))
         .route("/settings/security/sessions/revoke-others", post(revoke_other_sessions))
         .route("/settings/backups", get(list_backups).post(run_backup_now))
+        .route("/system/update", get(update_info))
+        .route("/system/update/check", post(update_check))
+        .route("/system/update/apply", post(update_apply))
+        .route("/system/update/auto", put(update_auto))
         .route("/settings/security/rotate-key", post(rotate_master_key))
         .route("/backup/export", post(backup_export))
         .route("/backup/import", post(backup_import))
@@ -1805,6 +1809,16 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     }
     apply_pending_reset(&state).await;
     crate::backup::spawn(data_dir.clone());
+    {
+        let s3 = state.clone();
+        crate::updater::spawn(data_dir.clone(), move |title, body| {
+            let s = s3.clone();
+            tokio::spawn(async move {
+                let ncfg = s.config.read().await.notify.clone();
+                let _ = notify::send_notification(&ncfg, &title, &body).await;
+            });
+        });
+    }
     spawn_monitor(state.clone());
     crate::automation::spawn(state.clone());
     crate::tgbot::spawn(state.clone());
@@ -2046,6 +2060,34 @@ async fn revoke_other_sessions(State(state): State<AppState>, headers: HeaderMap
 
 fn data_dir_of(state: &AppState) -> PathBuf {
     state.config_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("data"))
+}
+
+async fn update_info(State(state): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::updater::info(&data_dir_of(&state))))
+}
+
+async fn update_check(State(state): State<AppState>) -> ApiResult<Value> {
+    let dir = data_dir_of(&state);
+    crate::updater::check_manual(&dir).await?;
+    Ok(Json(crate::updater::info(&dir)))
+}
+
+async fn update_apply(State(state): State<AppState>) -> ApiResult<Value> {
+    let dir = data_dir_of(&state);
+    crate::updater::request_upgrade(&dir)?;
+    tracing::info!("upgrade requested from the panel");
+    Ok(Json(crate::updater::info(&dir)))
+}
+
+#[derive(Deserialize)]
+struct UpdateAutoReq {
+    auto: bool,
+}
+
+async fn update_auto(State(state): State<AppState>, Json(req): Json<UpdateAutoReq>) -> ApiResult<Value> {
+    let dir = data_dir_of(&state);
+    crate::updater::set_auto(&dir, req.auto)?;
+    Ok(Json(crate::updater::info(&dir)))
 }
 
 async fn list_backups(State(state): State<AppState>) -> ApiResult<Value> {

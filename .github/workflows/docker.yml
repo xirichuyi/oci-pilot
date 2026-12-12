@@ -1,6 +1,7 @@
 # Build the Docker image for amd64 + arm64 on native runners and publish it to GHCR:
-#   ghcr.io/<owner>/oci-pilot:latest   (main)
-#   ghcr.io/<owner>/oci-pilot:1.2.3    (tag v1.2.3)
+#   ghcr.io/<owner>/oci-pilot:latest   newest release (tag v1.2.3) — what install.sh and upgrades use
+#   ghcr.io/<owner>/oci-pilot:1.2.3    that release, plus :1.2
+#   ghcr.io/<owner>/oci-pilot:edge     every push to main (unreleased)
 name: docker
 
 on:
@@ -45,6 +46,8 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+          build-args: |
+            OCI_PILOT_BUILD=${{ github.sha }}
       - name: Export digest
         run: |
           mkdir -p /tmp/digests
@@ -79,9 +82,13 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
+          # latest=auto: a v* tag also gets :latest; pushes to main only get :edge.
+          flavor: |
+            latest=auto
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=edge,enable={{is_default_branch}}
             type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
       - name: Create multi-arch manifest
         working-directory: /tmp/digests

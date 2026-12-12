@@ -5,6 +5,7 @@ import { useApp } from '../app/store'
 import { errMsg } from '../lib/hooks'
 import { Badge, Field, PageHeader, Section } from '../ui/bits'
 import { useToast } from '../ui/toast'
+import { UpdateSection } from './system/Update'
 import { Select } from '../ui/Select'
 
 const EMPTY: NotifyConfig = {
@@ -303,6 +304,8 @@ export function SystemPage() {
             </>
           )}
         </Section>
+
+        <UpdateSection />
 
         <Section title="界面模式">
           <p className="mb-3 text-[12px] text-ink-3">

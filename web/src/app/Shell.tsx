@@ -40,6 +40,7 @@ import { api, getPilotToken, setPilotToken } from '../api'
 import { usePersistent } from '../lib/hooks'
 import { href, navigate, Route } from '../lib/router'
 import { useApp } from './store'
+import { UpdateBanner } from '../pages/system/Update'
 
 export interface NavItem {
   label: string
@@ -100,7 +101,7 @@ export const NAV: { group: string | null; items: NavItem[] }[] = [
     items: [
       { label: '通知', lite: true, path: '/settings/notifications', icon: Bell, desc: 'Telegram、Bark、钉钉、飞书、企业微信等推送' },
       { label: '安全与备份', lite: true, path: '/settings/security', icon: KeyRound, desc: '两步验证、API 令牌、加密备份、主密钥' },
-      { label: '系统设置', lite: true, path: '/settings/system', icon: Settings, desc: '定时巡检、实例保活、面板密码、外观' },
+      { label: '系统设置', lite: true, path: '/settings/system', icon: Settings, desc: '定时巡检、实例保活、面板密码、版本更新、外观' },
     ],
   },
 ]
@@ -460,7 +461,10 @@ export function Shell({ route, children, onOpenPalette }: { route: Route; childr
           </header>
 
           <main className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-[1480px] px-4 py-5 sm:px-6 sm:py-6">{children}</div>
+            <div className="mx-auto w-full max-w-[1480px] px-4 py-5 sm:px-6 sm:py-6">
+              <UpdateBanner />
+              {children}
+            </div>
           </main>
         </div>
       </div>

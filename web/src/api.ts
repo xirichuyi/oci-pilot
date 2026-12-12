@@ -161,6 +161,38 @@ export interface SecuritySettings {
   login_lock_minutes?: number
 }
 
+export interface ReleaseInfo {
+  version: string
+  tag: string
+  url: string
+  notes: string
+  published_at: string
+}
+
+export interface UpdateHelper {
+  helper_version: number
+  installed_at: string
+  last_run: string
+  /** installed | running | upgraded | up_to_date | rolled_back | failed */
+  last_result: string
+  message: string
+  auto: boolean
+  pending: boolean
+}
+
+export interface UpdateInfo {
+  current: string
+  build: string
+  deploy: 'docker' | 'binary'
+  repo: string
+  checks_disabled: boolean
+  latest: ReleaseInfo | null
+  update_available: boolean
+  checked_at: string | null
+  check_error: string | null
+  helper: UpdateHelper | null
+}
+
 export interface LocalBackup {
   name: string
   created_at: string
@@ -548,6 +580,10 @@ export const api = {
   revokeOtherSessions: () => req<{ removed: number }>('/settings/security/sessions/revoke-others', post()),
   listBackups: () => req<{ dir: string; keep: number; items: LocalBackup[] }>('/settings/backups'),
   runBackup: () => req<LocalBackup>('/settings/backups', post()),
+  getUpdate: () => req<UpdateInfo>('/system/update'),
+  checkUpdate: () => req<UpdateInfo>('/system/update/check', post()),
+  applyUpdate: () => req<UpdateInfo>('/system/update/apply', post()),
+  setAutoUpdate: (auto: boolean) => req<UpdateInfo>('/system/update/auto', put({ auto })),
   authLogin: (password: string, code?: string) => req<{ ok: boolean; token: string }>('/auth/login', post({ password, code })),
   authLogout: () => req('/auth/logout', post()),
   getNotify: () => req<NotifyConfig>('/notify'),

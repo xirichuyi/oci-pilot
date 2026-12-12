@@ -110,9 +110,20 @@ curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh
 
 - 默认安装到 `/opt/oci-pilot`、端口 `8088`、精简版。可以用环境变量修改：`OCI_PILOT_PORT=8090 OCI_PILOT_EDITION=full bash install.sh`；只给本机反向代理用时加 `OCI_PILOT_BIND=127.0.0.1`，端口不会暴露到公网（注意 Docker 映射的端口不受 ufw 防火墙管控）。
 - 国内服务器安装 Docker 慢：加上 `OCI_PILOT_DOCKER_MIRROR=Aliyun`。
-- 升级：`curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh | bash -s -- upgrade`（升级前自动备份）。
-- 查看状态 / 卸载：把最后的 `upgrade` 换成 `status` / `uninstall`。卸载默认保留数据，加 `--purge` 才会删除（需要输入 yes 确认）。
-- 指定版本：`OCI_PILOT_IMAGE=ghcr.io/xirichuyi/oci-pilot:0.1.0`。
+- 安装后管理脚本保存在 `/opt/oci-pilot/oci-pilot.sh`：`status` 查看状态，`uninstall` 卸载（默认保留数据，加 `--purge` 才删除，需要输入 yes 确认）。
+- 指定版本：`OCI_PILOT_IMAGE=ghcr.io/xirichuyi/oci-pilot:0.1.0`（固定版本不会被升级）。
+
+#### 升级
+
+有新版本时，面板顶部会出现提示，配置了通知的话也会推送一次。升级有三种方式，都会**先备份数据，新版本启动失败自动回滚**：
+
+1. **面板里一键升级**：「系统设置 → 版本与更新」点「升级到 vX.Y.Z」，等 1–3 分钟页面自动刷新。
+2. **自动升级**：同一个地方勾选「自动升级」，每天凌晨 4–5 点检查，有新的正式版就升级，结果通过通知推送。也可以在安装时加 `OCI_PILOT_AUTO_UPGRADE=1` 直接开启，或者运行 `bash /opt/oci-pilot/oci-pilot.sh auto-upgrade on`。
+3. **命令行**：`bash /opt/oci-pilot/oci-pilot.sh upgrade`。
+
+面板跑在容器里没法升级自己，所以安装脚本会在服务器上装一个很小的「升级助手」（systemd 服务，名字是 `oci-pilot-upgrade`），面板通过数据目录里的 `updater/` 文件夹告诉它「现在升级」或「开没开自动升级」。用 0.1.0 安装的老用户运行一次命令行升级就会装上。没有 systemd 的系统只能用命令行升级。
+
+镜像标签：`latest` = 最新正式版（安装和升级用的就是它），`0.2.0` / `0.2` = 指定版本，`edge` = main 分支的最新代码（未发布，尝鲜用）。不想让面板连 GitHub 检查更新，设置环境变量 `OCI_PILOT_NO_UPDATE_CHECK=1`。
 
 ### 方式二：Docker Compose 手动部署
 
@@ -127,7 +138,7 @@ docker compose up -d
 浏览器打开 `http://服务器IP:8088`，首次进入设置登录密码，然后在「租户账号 → 导入账号」导入。
 
 - **数据**全部在当前目录的 `./data`（账号配置、主密钥、任务、每日备份），迁移或备份时整个目录一起拷走。
-- **升级**：`docker compose pull && docker compose up -d`。
+- **升级**：`docker compose pull && docker compose up -d`（手动部署没有升级助手，面板里只会提示新版本，不能一键升级）。
 - **忘记密码**：`docker compose exec oci-pilot oci-pilot reset-password`。
 - **立即备份**：`docker compose exec oci-pilot oci-pilot backup`。
 - **默认是精简版**（见下文「界面模式」），在「系统设置 → 界面模式」或 compose 里的 `OCI_PILOT_EDITION` 改成完整版。
@@ -203,6 +214,10 @@ npm run build   # 类型检查 + 构建到 web/dist（后端直接托管 web/dis
 
 cargo clippy && cargo test
 ```
+
+**升级源码部署**：`git pull && (cd web && npm ci && npm run build) && cargo build --release && systemctl restart oci-pilot`。面板同样会提示新版本，但不能一键升级。
+
+**发布新版本**（维护者）：`scripts/release.sh 0.2.0 [更新说明.md]`。脚本会检查测试与 lint、改版本号、提交、打标签、推送，再创建 GitHub Release；标签推上去后 CI 自动构建 `0.2.0` 镜像并把 `latest` 指过去，各个面板 6 小时内就能看到新版本。
 
 #### 6. CLI 命令行用法
 
